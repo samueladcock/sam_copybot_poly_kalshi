@@ -13,7 +13,7 @@ class User < ApplicationRecord
 
   has_many :categories
   accepts_nested_attributes_for :categories
-  has_many :user_devices, dependent: :destroy
+  # has_many :user_devices, dependent: :destroy
   has_many :notifications, dependent: :destroy
   
   def name 

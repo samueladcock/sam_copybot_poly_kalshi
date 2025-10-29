@@ -4,7 +4,8 @@ git_source(:github) { |repo| "https://github.com/#{repo}.git" }
 ruby '3.2.2'
 gem 'rails', '~> 7.1.0'  # Updated to latest Rails 7.1 for better ActiveAdmin v4 support
 # gem "pg", "~> 1.1"
-gem 'sqlite3'
+# gem 'sqlite3'
+gem 'pg'
 
 gem "sprockets-rails"
 gem "turbo-rails"
@@ -26,6 +27,7 @@ gem "aws-sdk-s3", require: false
 gem 'sassc-rails', '~> 2.1', '>= 2.1.1' # Needed by arctic admin
 gem 'httparty'
 gem 'bullet'
+gem 'eth', '~> 0.5.11'
 gem 'figaro'
 gem 'devise'
 gem 'inline_svg' 

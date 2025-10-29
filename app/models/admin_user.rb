@@ -5,6 +5,7 @@ class AdminUser < ApplicationRecord
          :recoverable, :rememberable, :validatable
 
   has_one_attached :avatar
+  has_one :polymarket_account, dependent: :destroy
 
   def name 
     "#{first_name} #{last_name}"

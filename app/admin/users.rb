@@ -1,7 +1,7 @@
 ActiveAdmin.register User do
   permit_params :email, :password, :password_confirmation, :first_name, :last_name
 
-  menu label: -> { inline_svg_tag('heroicons/users.svg',class:"w-4 h-4 mr-1") + 'Users' }
+  menu label: -> { inline_svg_tag('heroicons/users-outline.svg',class:"w-4 h-4 mr-1") + 'Users' }
   index do
     selectable_column
     id_column

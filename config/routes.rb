@@ -3,6 +3,8 @@ Rails.application.routes.draw do
   devise_for :admin_users, ActiveAdmin::Devise.config
   ActiveAdmin.routes(self)
 
+  match "/webhooks/alchemy", to: "webhooks#alchemy", via: [:get, :post]
+
   root to: "app#index"
 
   get "/search", to: "h1rails/demos#search"
