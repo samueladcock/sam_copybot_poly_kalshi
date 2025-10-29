@@ -133,6 +133,10 @@ class PolymarketClobClient
     raise ArgumentError, "side must be BUY or SELL" unless ['BUY', 'SELL'].include?(side.to_s.upcase)
     raise ArgumentError, "price must be between 0.01 and 0.99" unless (0.01..0.99).cover?(price.to_f)
     raise ArgumentError, "size must be > 0" unless size.to_f > 0
+
+    unless check_allowances
+      raise "Funder has not approved Exchange contract to spend USDC. User must approve first."
+    end
     
     # Validate minimum notional ($1) - matches Python's guard
     normalized_price = price.to_f.round(2)
@@ -223,56 +227,84 @@ class PolymarketClobClient
     # Use relative path since we have base_uri set
     self.class.post(path, headers: headers, body: body)
   end
+
+  def checksum_address(address)
+    Eth::Address.new(address).checksummed
+  end
+
+  def check_allowances
+    # Check if funder has approved the Exchange contract
+    usdc_contract = '0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174' # USDC.e
+    
+    # Call allowance(owner, spender) on USDC contract
+    function_selector = '0xdd62ed3e' # allowance(address,address)
+    owner = @account.funder_address.gsub(/^0x/, '').rjust(64, '0')
+    spender = EXCHANGE_CONTRACT.gsub(/^0x/, '').rjust(64, '0')
+    data = function_selector + owner + spender
+    
+    response = HTTParty.post(
+      'https://polygon-rpc.com/',
+      headers: { 'Content-Type' => 'application/json' },
+      body: {
+        jsonrpc: '2.0',
+        method: 'eth_call',
+        params: [
+          { to: usdc_contract, data: data },
+          'latest'
+        ],
+        id: 1
+      }.to_json
+    )
+    
+    if response.success? && response['result']
+      allowance = response['result'].to_i(16)
+      Rails.logger.info("USDC Allowance: #{allowance / 1e6} USDC")
+      allowance > 0
+    else
+      false
+    end
+  end  
   
   def build_order(token_id:, side:, price:, size:)
-    # Convert token_id to integer (it comes as a decimal string or hex)
+    # Convert token_id to integer
     token_id_int = if token_id.to_s.start_with?('0x')
       token_id.to_s.gsub(/^0x/, '').to_i(16)
     else
       token_id.to_i
     end
     
-    # Normalize price to 0-1 range with 2 decimal precision (like Python's _normalize_price)
-    # Polymarket uses 0.01 tick size (1 cent probability)
     normalized_price = price.to_f.round(2)
     
-    # Convert amounts (USDC has 6 decimals, shares have 6 decimals)
-    # Formula matches py-clob-client logic:
-    # BUY:  spend (size * price) USDC to get size shares
-    # SELL: give size shares to get (size * price) USDC
     if side.upcase == 'BUY'
-      # Buying: maker gives USDC (size * price), taker gives shares (size)
       maker_amount = (size * normalized_price * 10**6).to_i
       taker_amount = (size * 10**6).to_i
     else
-      # Selling: maker gives shares (size), taker gives USDC (size * price)
       maker_amount = (size * 10**6).to_i
       taker_amount = (size * normalized_price * 10**6).to_i
     end
+  
+    # Use lowercase for consistency - NO checksumming
+    maker_address = @account.funder_address.downcase
+    signer_address = @account.signer_address.downcase
     
     Rails.logger.info("=== Building Order ===")
     Rails.logger.info("Token ID: #{token_id_int}")
-    Rails.logger.info("Side: #{side.upcase} (#{side.upcase == 'BUY' ? 0 : 1})")
-    Rails.logger.info("Price: #{normalized_price} (raw: #{price})")
-    Rails.logger.info("Size: #{size} shares")
-    Rails.logger.info("Maker amount: #{maker_amount} (#{maker_amount / 1e6} USDC)")
-    Rails.logger.info("Taker amount: #{taker_amount} (#{taker_amount / 1e6} shares)")
-    Rails.logger.info("Maker (funder): #{@account.funder_address}")
-    Rails.logger.info("Signer: #{@account.signer_address}")
+    Rails.logger.info("Maker (funder): #{maker_address}")
+    Rails.logger.info("Signer: #{signer_address}")
     
     {
       salt: SecureRandom.random_number(2**256),
-      maker: @account.funder_address,
-      signer: @account.signer_address,
+      maker: maker_address,
+      signer: signer_address,
       taker: '0x0000000000000000000000000000000000000000',
       tokenId: token_id_int,
       makerAmount: maker_amount,
       takerAmount: taker_amount,
-      expiration: (Time.now + 30.days).to_i,
+      expiration: 0,
       nonce: 0,
       feeRateBps: 0,
       side: side.upcase == 'BUY' ? 0 : 1,
-      signatureType: @account.signature_type
+      signatureType: 0
     }
   end
   
@@ -321,84 +353,86 @@ class PolymarketClobClient
     # Ensure signature has 0x prefix and is properly formatted
     signature = "0x#{signature}" unless signature.start_with?('0x')
     
-    order.merge(signature: signature)
+    # Convert numeric fields to strings for API submission (required by API docs)
+    # EIP-712 signing requires numeric types, but the API expects strings
+    order_for_api = {
+      salt: order[:salt].to_s,
+      maker: order[:maker].to_s,
+      signer: order[:signer].to_s,
+      taker: order[:taker].to_s,
+      tokenId: order[:tokenId].to_s,
+      makerAmount: order[:makerAmount].to_s,
+      takerAmount: order[:takerAmount].to_s,
+      expiration: order[:expiration].to_s,
+      nonce: order[:nonce].to_s,
+      feeRateBps: order[:feeRateBps].to_s,
+      side: order[:side].to_s,
+      signatureType: order[:signatureType].to_s,
+      signature: signature
+    }
+    
+    order_for_api
   end
   
   def submit_order(signed_order)
     creds = get_or_refresh_api_creds
     path = '/order'
-    body = {
-      order: signed_order,
-      owner: creds['apiKey'] || @account.signer_address,
-      orderType: 'FOK' # Fill or Kill
-    }.to_json
     
-    Rails.logger.info("=== Submitting Order ===")
-    Rails.logger.info("URL: #{CLOB_URL}#{path}")
-    Rails.logger.info("Signed order keys: #{signed_order.keys}")
+    body_hash = {
+      order: signed_order,
+      owner: creds['apiKey'],
+      orderType: 'GTC'
+    }
+    
+    # Log the full payload
+    Rails.logger.info("=== Full Order Payload ===")
+    Rails.logger.info(JSON.pretty_generate(body_hash))
+    
+    body = body_hash.to_json
     
     response = authenticated_post(path, body)
     
-    Rails.logger.info("Response code: #{response.code}")
-    Rails.logger.info("Response body: #{response.body[0..500]}") # First 500 chars
+    # Log response
+    Rails.logger.info("=== Response ===")
+    Rails.logger.info("Code: #{response.code}")
+    Rails.logger.info("Body: #{response.body}")
     
     unless response.success?
-      raise "Order submission failed: #{response.code} - #{response.body}"
+      error_data = JSON.parse(response.body) rescue {}
+      error_msg = error_data['errorMsg'] || error_data['error'] || response.body
+      raise "Order placement failed: #{error_msg}"
     end
     
     JSON.parse(response.body)
   end
   
   def create_l2_headers(method, path, body = '')
-    # CRITICAL: Python uses seconds timestamp (not milliseconds!)
     timestamp = Time.now.to_i.to_s
-    
-    # Get or refresh API credentials (matches py-clob-client's create_or_derive_api_creds)
     creds = get_or_refresh_api_creds
     
-    # Create the signature payload (exactly matching Python)
     message = timestamp + method + path
-    # Add body if present (Python adds body only if truthy)
     message += body if body && !body.empty?
     
-    # CRITICAL: Must use urlsafe base64 (matching Python's urlsafe_b64decode/encode)
-    # Python: base64_secret = base64.urlsafe_b64decode(secret)
-    # Note: urlsafe_decode64 handles missing padding automatically
     begin
       decoded_secret = Base64.urlsafe_decode64(creds['secret'])
     rescue ArgumentError
-      # If urlsafe fails, try adding padding
       secret_with_padding = creds['secret']
       secret_with_padding += '=' * (4 - secret_with_padding.length % 4) if secret_with_padding.length % 4 != 0
       decoded_secret = Base64.urlsafe_decode64(secret_with_padding)
     end
     
-    # Create HMAC signature
     hmac_digest = OpenSSL::HMAC.digest('sha256', decoded_secret, message)
-    
-    # Python: base64.urlsafe_b64encode(h.digest()).decode("utf-8")
-    # Python's urlsafe_b64encode includes padding by default
     signature = Base64.urlsafe_encode64(hmac_digest).chomp
     
-    Rails.logger.debug("=== L2 Headers Debug ===")
-    Rails.logger.debug("Timestamp: #{timestamp}")
-    Rails.logger.debug("Method: #{method}")
-    Rails.logger.debug("Path: #{path}")
-    Rails.logger.debug("Body: #{body[0..100]}") if body && !body.empty?
-    Rails.logger.debug("Message: #{message[0..200]}")
-    Rails.logger.debug("API Key: #{creds['apiKey']}")
-    Rails.logger.debug("Secret length: #{creds['secret'].length}")
-    Rails.logger.debug("Decoded secret length: #{decoded_secret.length}")
-    Rails.logger.debug("Signature: #{signature}")
-    
     {
-      'POLY_ADDRESS' => @account.signer_address,
+      'POLY_ADDRESS' => @account.signer_address.downcase,  # Lowercase
       'POLY_SIGNATURE' => signature,
       'POLY_TIMESTAMP' => timestamp,
       'POLY_API_KEY' => creds['apiKey'],
       'POLY_PASSPHRASE' => creds['passphrase']
     }
   end
+  
   
   # Get or refresh API credentials (like py-clob-client's set_api_creds)
   def get_or_refresh_api_creds

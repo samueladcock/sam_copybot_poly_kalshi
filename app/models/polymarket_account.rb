@@ -14,7 +14,7 @@ class PolymarketAccount < ApplicationRecord
   
   # Check if ready to trade
   def ready_to_trade?
-    approval_completed? && api_key.present? && active?
+    approval_completed? && active?
   end
   
   # Get decrypted signer key
