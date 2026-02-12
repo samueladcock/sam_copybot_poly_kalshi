@@ -105,29 +105,59 @@ ActiveAdmin.register PolymarketAccount do
     end
   end
 
-  # Redeem winning position
+  # Toggle auto-redeem
+  member_action :toggle_auto_redeem, method: :post do
+    begin
+      if resource.auto_redeem?
+        # Disabling — no checks needed
+        resource.update!(auto_redeem: false)
+        redirect_to admin_polymarket_account_path(resource),
+          notice: "Auto-redeem disabled."
+      else
+        # Enabling — check POL balance on the signer address (pays gas)
+        pol_balance = resource.pol_balance
+        unless pol_balance >= 0.5
+          redirect_to admin_polymarket_account_path(resource),
+            alert: "Cannot enable auto-redeem: signer address #{resource.signer_address} needs POL token for gas fees (current balance: #{pol_balance} POL). Send at least 1 POL to this address."
+          return
+        end
+
+        resource.update!(auto_redeem: true)
+        redirect_to admin_polymarket_account_path(resource),
+          notice: "Auto-redeem enabled! Winning positions will be redeemed automatically every 30 minutes."
+      end
+    rescue => e
+      redirect_to admin_polymarket_account_path(resource),
+        alert: "Failed to toggle auto-redeem: #{e.message.truncate(500)}"
+    end
+  end
+
+  # Redeem winning positions (uses AutoRedeemService — same as the cron job)
   member_action :redeem_position, method: :post do
     begin
-      condition_id = params[:condition_id]
-      raise "Missing condition_id" unless condition_id.present?
+      result = AutoRedeemService.new(resource).call
 
-      client = PolymarketClobClient.new(account: resource)
-      result = client.redeem_position(condition_id)
+      redeemed = result[:results].length
+      errors = result[:errors]
 
-      if result[:success]
+      if redeemed > 0
+        tx_hashes = result[:results].map { |r| r[:tx_hash] }.uniq.join(', ')
+        msg = "Redeemed #{redeemed} position(s)! TX: #{tx_hashes}"
+        msg += " | #{errors.length} error(s): #{errors.first.truncate(200)}" if errors.any?
+        redirect_to admin_polymarket_account_path(resource), notice: msg
+      elsif errors.any?
         redirect_to admin_polymarket_account_path(resource),
-          notice: "✅ Redemption submitted! TX: #{result[:tx_hash]}"
+          alert: "Redemption failed: #{errors.join('; ').truncate(500)}"
       else
         redirect_to admin_polymarket_account_path(resource),
-          alert: "❌ Redemption failed: #{result[:error]}"
+          notice: "No positions to redeem."
       end
     rescue => e
       Rails.logger.error("Redemption failed: #{e.class}: #{e.message}")
       Rails.logger.error(e.backtrace.first(10).join("\n")) if e.backtrace
 
-      error_msg = e.message.to_s.truncate(500)
       redirect_to admin_polymarket_account_path(resource),
-        alert: "❌ Redemption failed: #{error_msg}"
+        alert: "Redemption failed: #{e.message.to_s.truncate(500)}"
     end
   end
 
@@ -138,6 +168,7 @@ ActiveAdmin.register PolymarketAccount do
   filter :name
   filter :username
   filter :status
+  filter :auto_redeem
 
   index :download_links => false do
     selectable_column
@@ -150,6 +181,9 @@ ActiveAdmin.register PolymarketAccount do
     end
     column :status do |a|
       status_tag a.status
+    end
+    column :auto_redeem do |a|
+      status_tag(a.auto_redeem? ? 'ON' : 'OFF', class: a.auto_redeem? ? 'green' : 'default')
     end
     actions
   end
@@ -168,6 +202,85 @@ ActiveAdmin.register PolymarketAccount do
       row :created_at
     end
     
+    # Auto Redeem panel
+    panel "Auto Redeem" do
+      div style: 'padding: 10px;' do
+        # Current status
+        div style: 'margin-bottom: 15px;' do
+          span style: 'font-size: 14px; font-weight: bold; margin-right: 10px;' do
+            text_node "Status: "
+          end
+          if resource.auto_redeem?
+            status_tag 'ENABLED', class: 'green'
+          else
+            status_tag 'DISABLED', class: 'default'
+          end
+        end
+
+        # POL balance (gas funds) — checked on the SIGNER address, not the proxy
+        begin
+          signer_addr = resource.signer_address
+          pol = resource.pol_balance
+          has_gas = pol >= 0.01
+
+          div style: "background: #{has_gas ? '#e8f5e9' : '#fff3e0'}; padding: 12px; border-radius: 4px; margin-bottom: 15px;" do
+            span style: "font-size: 13px; color: #{has_gas ? '#2e7d32' : '#e65100'};" do
+              strong "POL Balance (signer): "
+              text_node "#{pol.round(6)} POL"
+              br
+              span style: 'font-size: 12px; color: #888;' do
+                text_node "Signer: "
+                code signer_addr
+              end
+              unless has_gas
+                br
+                text_node "Signer address "
+                code signer_addr
+                text_node " needs POL token for gas fees. Send at least 0.01 POL to this address to enable auto-redeem."
+              end
+            end
+          end
+        rescue => e
+          div style: 'background: #fbe9e7; padding: 12px; border-radius: 4px; margin-bottom: 15px;' do
+            span style: 'font-size: 13px; color: #c62828;' do
+              text_node "Failed to check POL balance: #{e.message.truncate(200)}"
+            end
+          end
+        end
+
+        # Last redeemed timestamp
+        if resource.last_auto_redeemed_at.present?
+          div style: 'margin-bottom: 15px; font-size: 13px; color: #666;' do
+            strong "Last auto-redeemed: "
+            text_node resource.last_auto_redeemed_at.strftime('%B %d, %Y at %I:%M %p')
+            text_node " (#{time_ago_in_words(resource.last_auto_redeemed_at)} ago)"
+          end
+        end
+
+        # Toggle button
+        if resource.active?
+          action = resource.auto_redeem? ? 'Disable' : 'Enable'
+          btn_color = resource.auto_redeem? ? '#f44336' : '#4caf50'
+          confirm_msg = resource.auto_redeem? ?
+            'Disable auto-redeem for this account?' :
+            'Enable auto-redeem? This will automatically redeem winning positions every 30 minutes.'
+
+          div do
+            link_to "#{action} Auto Redeem",
+              toggle_auto_redeem_admin_polymarket_account_path(resource),
+              method: :post,
+              class: 'button',
+              style: "background: #{btn_color}; color: white; padding: 10px 20px; font-size: 14px;",
+              data: { confirm: confirm_msg }
+          end
+        else
+          div style: 'color: #999; font-size: 13px;' do
+            text_node "Account must be active to enable auto-redeem."
+          end
+        end
+      end
+    end
+
     # Balance panel
     if resource.ready_to_trade?
       panel "Account Balance" do
@@ -392,6 +505,15 @@ ActiveAdmin.register PolymarketAccount do
               end
             end
 
+            div style: 'margin-bottom: 15px;' do
+              link_to 'Redeem All',
+                redeem_position_admin_polymarket_account_path(resource),
+                method: :post,
+                class: 'button',
+                style: 'background: #4caf50; color: white; padding: 8px 16px; font-size: 13px;',
+                data: { confirm: "Redeem all #{positions.count} position(s) for ~$#{total_value.round(2)}?" }
+            end
+
             table_for positions do
               column 'Market' do |p|
                 div style: 'max-width: 300px;' do
@@ -413,19 +535,6 @@ ActiveAdmin.register PolymarketAccount do
                 color = profit >= 0 ? '#2e7d32' : '#c62828'
                 span style: "color: #{color}; font-weight: bold;" do
                   "$#{profit.round(2)}"
-                end
-              end
-              column 'Actions' do |p|
-                condition_id = p["conditionId"]
-                if condition_id.present?
-                  link_to 'Redeem',
-                    redeem_position_admin_polymarket_account_path(resource, condition_id: condition_id),
-                    method: :post,
-                    class: 'button',
-                    style: 'background: #4caf50; color: white; padding: 5px 12px; font-size: 12px;',
-                    data: { confirm: "Redeem this position for ~$#{p["curValue"]&.to_f&.round(2)}?" }
-                else
-                  status_tag 'No condition ID', class: 'warning'
                 end
               end
             end

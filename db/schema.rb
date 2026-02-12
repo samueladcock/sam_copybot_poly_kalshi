@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.1].define(version: 2026_02_04_120000) do
+ActiveRecord::Schema[7.1].define(version: 2026_02_12_122209) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "plpgsql"
 
@@ -115,6 +115,7 @@ ActiveRecord::Schema[7.1].define(version: 2026_02_04_120000) do
     t.boolean "skip_if_event_live", default: false, null: false
     t.boolean "skip_if_event_upcoming", default: false, null: false
     t.decimal "max_position_value", precision: 10, scale: 2
+    t.integer "max_days_until_event_start"
     t.index ["polymarket_account_id"], name: "index_copybot_watchers_on_polymarket_account_id"
     t.index ["source_wallet_address"], name: "index_copybot_watchers_on_source_wallet_address"
   end
@@ -193,6 +194,8 @@ ActiveRecord::Schema[7.1].define(version: 2026_02_04_120000) do
     t.string "api_passphrase"
     t.boolean "exchanges_approved"
     t.datetime "exchanges_approved_at"
+    t.boolean "auto_redeem", default: false, null: false
+    t.datetime "last_auto_redeemed_at"
     t.index ["admin_user_id"], name: "index_polymarket_accounts_on_admin_user_id"
     t.index ["funder_address"], name: "index_polymarket_accounts_on_funder_address"
     t.index ["status"], name: "index_polymarket_accounts_on_status"

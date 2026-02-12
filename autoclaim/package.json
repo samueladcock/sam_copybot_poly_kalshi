@@ -4,6 +4,7 @@
   "scripts": {
     "dev": "ts-node dev.ts",
     "build": "tsc",
+    "build:run": "esbuild run.ts --bundle --platform=node --target=node18 --outfile=dist/run.js",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

@@ -13,7 +13,9 @@ class PolymarketAccount < ApplicationRecord
   SIGNATURE_TYPE_PROXY = 2         # Browser wallet
   
   enum status: { pending: 0, active: 1, error: 2 }
-  
+
+  scope :auto_redeem_enabled, -> { where(auto_redeem: true, status: :active) }
+
   validates :name, :funder_address, :api_key, :api_secret, :api_passphrase, presence: true
   validates :funder_address, format: { with: /\A0x[a-fA-F0-9]{40}\z/ }
   validates :signature_type, inclusion: { in: [0, 1, 2] }
@@ -101,7 +103,28 @@ class PolymarketAccount < ApplicationRecord
   def refresh_credentials!
     client.refresh_api_credentials!
   end
-  
+
+  # The signer address (derived from private key) — this is the address that
+  # sends transactions and pays gas, NOT the proxy wallet (funder_address)
+  def signer_address
+    return nil unless funder_key
+    funder_key.address.to_s
+  end
+
+  # POL (native Polygon token) balance on the SIGNER address — needed for gas fees.
+  # The signer (not the proxy wallet) pays gas when calling the Proxy Wallet Factory.
+  def pol_balance
+    addr = signer_address
+    return 0.0 unless addr
+    check_native_balance(addr)
+  end
+
+  # Check if the signer wallet has enough POL for gas fees
+  # Batch redemptions can cost ~0.5 POL at high gas prices
+  def has_gas_funds?
+    pol_balance >= 0.5
+  end
+
   private
   
   def check_erc20_balance(token_address)
@@ -140,22 +163,26 @@ class PolymarketAccount < ApplicationRecord
   end
   
   def check_matic_balance
+    check_native_balance(funder_address)
+  end
+
+  def check_native_balance(address)
     polygon_rpc = 'https://polygon-rpc.com/'
-    
+
     response = HTTParty.post(
       polygon_rpc,
       headers: { 'Content-Type' => 'application/json' },
       body: {
         jsonrpc: '2.0',
         method: 'eth_getBalance',
-        params: [funder_address, 'latest'],
+        params: [address, 'latest'],
         id: 1
       }.to_json
     )
-    
+
     if response.success? && response['result']
       balance_raw = response['result'].to_i(16)
-      balance = balance_raw / 1e18 # MATIC has 18 decimals
+      balance = balance_raw / 1e18
       balance.round(6)
     else
       0.0

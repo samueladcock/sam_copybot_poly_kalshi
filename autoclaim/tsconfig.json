@@ -14,6 +14,6 @@
     "declarationMap": true,
     "sourceMap": true
   },
-  "include": ["api/**/*.ts", "dev.ts"],
+  "include": ["api/**/*.ts", "dev.ts", "run.ts"],
   "exclude": ["node_modules", "dist"]
 }
