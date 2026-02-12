@@ -28,7 +28,7 @@ ActiveAdmin.setup do |config|
   # config.register_stylesheet '/vendor/tailwind-lite/1.0.2.css'
 
   config.namespace :admin do |admin|
-    admin.download_links = false
+    # admin.download_links = false
     admin.build_menu do |menu|
       menu.add id: 'settings', label: proc{ inline_svg_tag('heroicons/cog-outline.svg',class:"w-4 h-4 mr-1") + 'Settings' }, priority: 100
     end

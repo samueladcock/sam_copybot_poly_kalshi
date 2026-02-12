@@ -5,7 +5,10 @@ class AdminUser < ApplicationRecord
          :recoverable, :rememberable, :validatable
 
   has_one_attached :avatar
-  has_one :polymarket_account, dependent: :destroy
+  has_many :polymarket_accounts, dependent: :destroy
+  has_many :password_reset_tokens, dependent: :destroy
+
+  enum role: { basic: 0, superadmin: 1 }
 
   def name 
     "#{first_name} #{last_name}"

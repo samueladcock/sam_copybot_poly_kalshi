@@ -1,0 +1,91 @@
+<div style="min-height: 100vh; display: flex; align-items: center; justify-content: center; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); padding: 20px;">
+  <div style="background: white; border-radius: 8px; box-shadow: 0 10px 25px rgba(0,0,0,0.1); padding: 40px; max-width: 450px; width: 100%;">
+    <div style="text-align: center; margin-bottom: 30px;">
+      <h1 style="font-size: 28px; color: #333; margin: 0 0 10px 0;">Reset Password</h1>
+      <p style="color: #666; margin: 0;">
+        Set a new password for <strong><%= @admin_user.email %></strong>
+      </p>
+    </div>
+
+    <% if flash[:error] %>
+      <div style="background: #fee; border-left: 4px solid #e44; padding: 12px; margin-bottom: 20px; border-radius: 4px;">
+        <p style="margin: 0; color: #c33;"><%= flash[:error] %></p>
+      </div>
+    <% end %>
+
+    <%= form_with url: reset_password_path(token: @token.token), method: :post, local: true, data: { turbo: false, "hx-boost": "false", "hx-disable": true } do |f| %>
+      <div style="margin-bottom: 20px;">
+        <label for="password" style="display: block; margin-bottom: 8px; color: #333; font-weight: 500;">
+          New Password
+        </label>
+        <%= password_field_tag :password, '', 
+          id: 'password',
+          class: 'form-control',
+          style: 'width: 100%; padding: 12px; border: 1px solid #ddd; border-radius: 4px; font-size: 16px;',
+          placeholder: 'Enter new password',
+          required: true,
+          minlength: 6 %>
+        <small style="color: #999; font-size: 13px; display: block; margin-top: 4px;">
+          At least 6 characters
+        </small>
+      </div>
+
+      <div style="margin-bottom: 25px;">
+        <label for="password_confirmation" style="display: block; margin-bottom: 8px; color: #333; font-weight: 500;">
+          Confirm Password
+        </label>
+        <%= password_field_tag :password_confirmation, '', 
+          id: 'password_confirmation',
+          class: 'form-control',
+          style: 'width: 100%; padding: 12px; border: 1px solid #ddd; border-radius: 4px; font-size: 16px;',
+          placeholder: 'Confirm new password',
+          required: true,
+          minlength: 6 %>
+      </div>
+
+      <button type="submit" style="width: 100%; padding: 14px; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; border: none; border-radius: 4px; font-size: 16px; font-weight: 600; cursor: pointer; transition: transform 0.2s;">
+        Reset Password
+      </button>
+    <% end %>
+
+    <div style="text-align: center; margin-top: 25px;">
+      <%= link_to "Back to Login", new_admin_user_session_path, style: "color: #667eea; text-decoration: none; font-size: 14px;" %>
+    </div>
+
+    <div style="margin-top: 20px; padding: 15px; background: #f8f9fa; border-radius: 4px; border-left: 4px solid #17a2b8;">
+      <p style="margin: 0; color: #666; font-size: 13px;">
+        <strong>🔒 Secure:</strong> This token expires in <%= time_ago_in_words(@token.expires_at) %> and can only be used once.
+      </p>
+    </div>
+  </div>
+</div>
+
+<script>
+// Add some interactive styling
+document.addEventListener('DOMContentLoaded', function() {
+  const button = document.querySelector('button[type="submit"]');
+  if (button) {
+    button.addEventListener('mouseenter', function() {
+      this.style.transform = 'translateY(-2px)';
+    });
+    button.addEventListener('mouseleave', function() {
+      this.style.transform = 'translateY(0)';
+    });
+  }
+  
+  // Password matching validation
+  const password = document.getElementById('password');
+  const confirmation = document.getElementById('password_confirmation');
+  
+  if (password && confirmation) {
+    confirmation.addEventListener('input', function() {
+      if (this.value && password.value !== this.value) {
+        this.style.borderColor = '#e44';
+      } else {
+        this.style.borderColor = '#22c55e';
+      }
+    });
+  }
+});
+</script>
+

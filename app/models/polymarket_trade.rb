@@ -2,9 +2,11 @@ class PolymarketTrade < ApplicationRecord
   include ActionView::Helpers::DateHelper
   
   # Associations
+  belongs_to :admin_user, optional: true
   belongs_to :api_request_log, optional: true
   belongs_to :wallet, optional: true
   has_one :enrichment_log, dependent: :nullify
+  has_many :polymarket_orders, dependent: :nullify
   
   # Enums
   enum status: {
@@ -43,6 +45,8 @@ class PolymarketTrade < ApplicationRecord
   
   # Callbacks
   before_create :set_enriched_at
+  after_commit :enqueue_copybot_watchers, on: :create
+  before_validation :assign_admin_user_from_sources, on: :create
   
   # Class methods
   def self.create_from_enriched_data(enriched_data, api_request_log: nil)
@@ -59,12 +63,22 @@ class PolymarketTrade < ApplicationRecord
     
     webhook_received_at = api_request_log&.created_at
     
-    # Find or create wallet
+    # Find wallet - CRITICAL: Must scope to api_request_log's admin_user to prevent data leak!
     wallet = if trade_data[:user] || trade_data[:proxy_wallet]
       address = (trade_data[:user] || trade_data[:proxy_wallet]).downcase
-      Wallet.find_or_create_by(address: address) do |w|
-        w.label = "Auto-created from trade"
+      
+      # If we have api_request_log with admin_user, scope the wallet lookup
+      if api_request_log&.admin_user_id
+        Wallet.find_by(address: address, admin_user_id: api_request_log.admin_user_id)
+      else
+        # Fallback to unscoped lookup (for backwards compatibility)
+        Wallet.find_by(address: address)
       end
+    end
+
+    if wallet.blank?
+      Rails.logger.error("Wallet not found for trade: #{trade_data[:transaction_hash]}")
+      return nil
     end
     
     create!(
@@ -223,6 +237,16 @@ class PolymarketTrade < ApplicationRecord
   
   def set_enriched_at
     self.enriched_at ||= Time.current if enriched? || copied?
+  end
+
+  def enqueue_copybot_watchers
+    CopybotWatcherJob.perform_later(id)
+  end
+
+  def assign_admin_user_from_sources
+    # CRITICAL: Prioritize api_request_log's admin_user to prevent data leak
+    # The api_request_log represents the webhook owner (who should own this trade)
+    self.admin_user ||= api_request_log&.admin_user || wallet&.admin_user
   end
 end
 

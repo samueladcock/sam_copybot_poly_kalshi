@@ -1,0 +1,198 @@
+ActiveAdmin.register CopybotWatcher do
+  menu label: -> { inline_svg_tag('heroicons/eye-outline.svg',class:"w-4 h-4 mr-1") + 'Copybot Watchers' }
+  
+  permit_params :polymarket_account_id,
+                :source_wallet_address,
+                :selected_wallet_id,
+                :trade_type_filter,
+                :copy_size_mode,
+                :copy_size_value,
+                :max_slippage_cents_buy,
+                :max_slippage_cents_sell,
+                :skip_if_event_live,
+                :skip_if_event_upcoming,
+                :expire_minutes_before_event_start,
+                :fallback_expire_minutes_when_event_past,
+                :fallback_ttl_minutes,
+                :max_position_value,
+                :enabled
+
+  actions :all
+
+  index do
+    selectable_column
+    id_column
+    column :polymarket_account
+    column :source_wallet_address
+    column :trade_type_filter
+    column :copy_size_mode
+    column :copy_size_value
+    column :max_slippage_cents_buy
+    column :max_slippage_cents_sell
+    column :skip_if_event_live
+    column :skip_if_event_upcoming
+    column :fallback_expire_minutes_when_event_past
+    column :fallback_ttl_minutes
+    # toggle_bool_column :enabled
+    column :created_at
+    column :updated_at
+    actions
+  end
+
+  filter :polymarket_account
+  filter :source_wallet_address
+  filter :trade_type_filter, as: :select, collection: CopybotWatcher.trade_type_filters.keys
+  filter :copy_size_mode, as: :select, collection: CopybotWatcher.copy_size_modes.keys
+  filter :enabled
+  filter :created_at
+
+  form do |f|
+    f.semantic_errors
+    f.inputs "Watcher Settings" do
+      f.input :polymarket_account, label: "Trader account (funder)", collection: (current_admin_user.superadmin? ? PolymarketAccount.all : PolymarketAccount.where(admin_user: current_admin_user))
+      f.input :selected_wallet_id, as: :select,
+        collection: (
+          (current_admin_user.superadmin? ? Wallet.all : Wallet.where(admin_user: current_admin_user))
+            .order(Arel.sql('COALESCE(label, address) ASC'))
+            .map { |w| [
+          [w.polymarket_username.presence, w.address].compact.join(' · '),
+          w.id
+            ] }
+        ),
+        include_blank: true,
+        label: 'Pick existing wallet'
+      # f.input :source_wallet_address, hint: "paste a wallet address (0x...) to watch."
+      f.input :trade_type_filter, as: :select, collection: CopybotWatcher.trade_type_filters.keys, include_blank: false, hint: "Maker/taker detection may be imperfect; choose cautiously."
+      f.input :copy_size_mode, as: :select, collection: CopybotWatcher.copy_size_modes.keys, include_blank: false
+      f.input :copy_size_value, hint: "If percent, 0–100. If fixed_usdc, amount in USDC."
+      f.input :max_slippage_cents_buy, hint: "+cents allowed over source buy price"
+      f.input :max_slippage_cents_sell, hint: "-cents allowed under source sell price"
+      f.input :skip_if_event_live, as: :boolean, hint: "Skip trades if the event has already started (only place pre-event)."
+      f.input :skip_if_event_upcoming, as: :boolean, hint: "Skip trades if the event has not started yet (only place when live)."
+      f.input :fallback_expire_minutes_when_event_past, hint: "Minutes to expire when event is in the past. Leave blank for default 30s effective expiration (90s with Polymarket's 1-min security buffer)."
+      f.input :fallback_ttl_minutes, hint: "Minutes TTL when event time unknown. Leave blank for no expiration (GTC order)."
+      f.input :max_position_value, hint: "Max total position value in USD for BUY trades. Leave blank for unlimited. Minimum $1."
+      f.input :enabled
+    end
+    f.actions
+  end
+
+  show do
+    attributes_table do
+      row :id
+      row :polymarket_account
+      row :source_wallet_address
+      row :trade_type_filter
+      row :copy_size_mode
+      row :copy_size_value
+      row :max_slippage_cents_buy
+      row :max_slippage_cents_sell
+      row :skip_if_event_live
+      row :skip_if_event_upcoming
+      row :fallback_expire_minutes_when_event_past
+      row :fallback_ttl_minutes
+      row :max_position_value
+      row :enabled
+      row :created_at
+      row :updated_at
+    end
+
+    panel "Test Watcher" do
+      recent_trades = PolymarketTrade.by_wallet(resource.source_wallet_address).recent.limit(20)
+      
+      if recent_trades.any?
+        div do
+          para "Select a trade below to test the watcher configuration. This will place a LIVE LIMIT ORDER.", class: "inline-hints"
+        end
+        
+        form action: test_admin_copybot_watcher_path(resource), method: :post, data: { turbo: false } do
+          input type: "hidden", name: "authenticity_token", value: form_authenticity_token
+          
+          div do
+            label "Trade:", for: "test_trade_id"
+            br
+            select name: "test_trade_id", id: "test_trade_id", required: true, style: "width: 100%; max-width: 800px;" do
+              recent_trades.each do |t|
+                option value: t.id do
+                  market = t.market_title&.truncate(50) || 'Unknown Market'
+                  side_tag = t.side == 'BUY' ? 'BUY' : 'SELL'
+                  price = "$#{t.price.to_f.round(4)}"
+                  shares = "#{t.shares.to_f.round(2)} shares"
+                  date = t.created_at.strftime("%m/%d %H:%M")
+                  "#{market} | #{side_tag} | #{price} | #{shares} | #{date}"
+                end
+              end
+            end
+          end
+          
+          div style: "margin-top: 15px;" do
+            button "Test Watcher", 
+              type: :submit,
+              class: "button",
+              style: "background: #28a745; color: white; padding: 10px 20px; font-size: 14px; border: none; border-radius: 4px; cursor: pointer;",
+              data: {
+                confirm: "This will PLACE A LIVE LIMIT ORDER using the selected trade. Proceed?"
+              }
+          end
+        end
+      else
+        para "No recent trades found for wallet #{code resource.source_wallet_address}"
+      end
+    end
+  end
+
+  member_action :test, method: :post do
+    watcher = resource
+    trade_id = params[:test_trade_id]
+    result = CopybotWatcherProcessor.new.test_watcher(watcher, trade_id: trade_id)
+    if result.is_a?(Hash) && result[:ok]
+      msg = "Order placed: side=#{result[:side]} price=#{result[:computed_price]} size=#{result[:computed_size]} exp=#{result[:expiration_epoch] || 'none'}"
+      redirect_to resource_path, notice: msg
+    else
+      err = (result.is_a?(Hash) ? (result[:error] || result[:reason] || 'Unknown error') : 'Unknown error')
+      redirect_to resource_path, alert: "Test failed: #{err}"
+    end
+  end
+
+  controller do
+    def scoped_collection
+      if current_admin_user.superadmin?
+        super
+      else
+        super.joins(:polymarket_account).where(polymarket_accounts: { admin_user_id: current_admin_user.id })
+      end
+    end
+
+    def edit
+      # Populate selected_wallet_id from source_wallet_address when editing
+      if resource.source_wallet_address.present?
+        wallet_scope = current_admin_user.superadmin? ? Wallet.all : Wallet.where(admin_user: current_admin_user)
+        matching_wallet = wallet_scope.find_by('LOWER(address) = ?', resource.source_wallet_address.downcase)
+        resource.selected_wallet_id = matching_wallet&.id
+      end
+      super
+    end
+
+    def create
+      if params[:copybot_watcher][:selected_wallet_id].present?
+        wallet = Wallet.find_by(id: params[:copybot_watcher][:selected_wallet_id])
+        if wallet&.address.present?
+          params[:copybot_watcher][:source_wallet_address] = wallet.address.downcase
+        end
+      end
+      super
+    end
+
+    def update
+      if params[:copybot_watcher][:selected_wallet_id].present?
+        wallet = Wallet.find_by(id: params[:copybot_watcher][:selected_wallet_id])
+        if wallet&.address.present?
+          params[:copybot_watcher][:source_wallet_address] = wallet.address.downcase
+        end
+      end
+      super
+    end
+  end
+end
+
+

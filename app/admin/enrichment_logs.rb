@@ -1,6 +1,6 @@
 ActiveAdmin.register EnrichmentLog do
-
-  menu label: -> { inline_svg_tag('heroicons/clipboard-document-list-outline.svg',class:"w-4 h-4 mr-1") + 'Enrichment Logs' }
+  menu false
+  # menu label: -> { inline_svg_tag('heroicons/clipboard-document-list-outline.svg',class:"w-4 h-4 mr-1") + 'Enrichment Logs' }
   
   # Read-only resource
   actions :all, except: [:new, :create, :edit, :update, :destroy]
@@ -15,8 +15,9 @@ ActiveAdmin.register EnrichmentLog do
   # Filters
   filter :status, as: :select, collection: EnrichmentLog.statuses
   filter :result_type, as: :select
-  filter :api_request_log
-  filter :polymarket_trade
+  filter :admin_user, as: :select, collection: -> { AdminUser.all }
+  # filter :api_request_log
+  # filter :polymarket_trade
   filter :started_at
   filter :completed_at
   filter :duration_seconds
@@ -160,6 +161,16 @@ ActiveAdmin.register EnrichmentLog do
     column :started_at
     column :completed_at
     column :created_at
+  end
+
+  controller do
+    def scoped_collection
+      if current_admin_user.superadmin?
+        super
+      else
+        super.where(admin_user_id: current_admin_user.id)
+      end
+    end
   end
 end
 

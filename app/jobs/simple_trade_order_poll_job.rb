@@ -1,0 +1,273 @@
+class SimpleTradeOrderPollJob < ApplicationJob
+  queue_as :default
+
+  def perform(simple_trade_id)
+    trade = SimpleTrade.find_by(id: simple_trade_id)
+    return unless trade
+    return unless trade.order_id.present?
+
+    # Need copybot_watcher to get account
+    unless trade.copybot_watcher
+      Rails.logger.error("SimpleTrade ##{trade.id} has no copybot_watcher, cannot poll")
+      trade.update(error: "Cannot poll: no copybot_watcher", last_checked_at: Time.current)
+      return
+    end
+
+    account = trade.copybot_watcher.polymarket_account
+    client = PolymarketClobClient.new(account: account)
+
+    resp = client.get_order(trade.order_id)
+
+    # If direct fetch failed, check if order was filled or cancelled
+    if resp.nil?
+      begin
+        # Grace period: if order was just created, wait before checking
+        if trade.placed_at && trade.placed_at > 30.seconds.ago
+          Rails.logger.info("SimpleTrade ##{trade.id} order was just placed (#{((Time.current - trade.placed_at).round)}s ago), waiting")
+          trade.update(last_checked_at: Time.current)
+          safe_enqueue(10.seconds, trade.id)
+          return
+        end
+
+        # Check if order has transaction hashes (indicating fill)
+        if trade.last_response.is_a?(Hash) && trade.last_response['transactionsHashes'].present?
+          Rails.logger.info("SimpleTrade ##{trade.id} order appears filled (has transaction hashes)")
+          taking_amount = trade.last_response['takingAmount']&.to_f
+          filled = taking_amount || trade.filled_size || 0
+          trade.update!(
+            status: :filled,
+            filled_size: filled,
+            amount_usdc: calculate_filled_value(filled, trade.price),
+            last_checked_at: Time.current,
+            error: nil
+          )
+          return
+        end
+
+        # Check open orders list
+        open_orders = client.get_orders(status: 'OPEN') || []
+        still_open = open_orders.any? { |o| o['id'] == trade.order_id }
+
+        if !still_open && (trade.open? || trade.partially_filled?)
+          # Check expiration
+          expiration_time = nil
+          if trade.expiration_epoch && trade.expiration_epoch > 0
+            expiration_time = Time.at(trade.expiration_epoch)
+          end
+
+          if expiration_time && Time.current < expiration_time
+            seconds_until_expiry = (expiration_time - Time.current).round
+            Rails.logger.info("SimpleTrade ##{trade.id} order not in open list but expiration in #{seconds_until_expiry}s")
+            trade.update(last_checked_at: Time.current)
+            wait_time = [seconds_until_expiry - 10, 30].min
+            wait_time = [wait_time, 10].max
+            safe_enqueue(wait_time.seconds, trade.id)
+            return
+          elsif expiration_time && Time.current >= expiration_time
+            # Fetch latest fill data before marking terminal status
+            filled = trade.filled_size.to_f
+            original = trade.size.to_f
+
+            # Try to get latest fill info from trades endpoint
+            begin
+              trades_data = client.get_trades(asset_id: trade.clob_token_id) || []
+              matching_trades = trades_data.select do |t|
+                t['taker_order_id'] == trade.order_id ||
+                  (t['maker_orders'] || []).any? { |m| m['order_id'] == trade.order_id }
+              end
+
+              if matching_trades.any?
+                total_filled = matching_trades.sum { |t| t['size'].to_f }
+                filled = total_filled if total_filled > filled
+              end
+            rescue => e
+              Rails.logger.warn("SimpleTrade ##{trade.id} failed to fetch trades for fill data: #{e.message}")
+            end
+
+            status = determine_terminal_status(filled, original, expired_by_epoch: true, api_status: :expired)
+            error_msg = "Order expired at #{expiration_time}"
+            error_msg += " (partial fill: #{filled}/#{original})" if filled > 0 && filled < original
+
+            Rails.logger.info("SimpleTrade ##{trade.id} #{error_msg} - status: #{status}")
+            update_attrs = {
+              status: status,
+              filled_size: filled,
+              last_checked_at: Time.current,
+              error: error_msg
+            }
+            # Update amount_usdc to actual filled value if there are fills
+            filled_value = calculate_filled_value(filled, trade.price)
+            update_attrs[:amount_usdc] = filled_value if filled_value
+            trade.update!(update_attrs)
+            return
+          end
+
+          # Check if we have evidence of fill
+          if trade.last_response.is_a?(Hash) && trade.last_response['success'] &&
+             (trade.last_response['makingAmount'].present? || trade.last_response['takingAmount'].present?)
+            Rails.logger.info("SimpleTrade ##{trade.id} order likely filled (success with amounts)")
+            filled = trade.last_response['takingAmount']&.to_f || trade.filled_size || 0
+            trade.update!(
+              status: :filled,
+              filled_size: filled,
+              amount_usdc: calculate_filled_value(filled, trade.price),
+              last_checked_at: Time.current,
+              error: nil
+            )
+          else
+            # Before marking as cancelled, check if the order was actually filled via trades endpoint
+            trades_data = client.get_trades(asset_id: trade.clob_token_id) || []
+            matching_trades = trades_data.select do |t|
+              t['taker_order_id'] == trade.order_id ||
+                (t['maker_orders'] || []).any? { |m| m['order_id'] == trade.order_id }
+            end
+
+            if matching_trades.any?
+              total_filled = matching_trades.sum { |t| t['size'].to_f }
+              original = trade.size.to_f
+
+              status = determine_terminal_status(total_filled, original, expired_by_epoch: false, api_status: :filled)
+              Rails.logger.info("SimpleTrade ##{trade.id} found matching trades - filled: #{total_filled}/#{original}, status: #{status}")
+              trade.update!(
+                status: status,
+                filled_size: total_filled,
+                amount_usdc: calculate_filled_value(total_filled, trade.price),
+                last_checked_at: Time.current,
+                error: nil
+              )
+            elsif trade.placed_at && trade.placed_at < 2.minutes.ago && !expiration_time
+              # No fills found, mark as cancelled
+              filled = trade.filled_size.to_f
+              original = trade.size.to_f
+              status = determine_terminal_status(filled, original, expired_by_epoch: false, api_status: :cancelled)
+              error_msg = 'Not found in open orders or trades'
+              error_msg += " (filled: #{filled}/#{original})" if filled > 0
+              trade.update!(status: status, last_checked_at: Time.current, error: error_msg)
+            else
+              Rails.logger.info("SimpleTrade ##{trade.id} order not found yet, will re-check (placed #{((Time.current - trade.placed_at).round)}s ago)")
+              trade.update(last_checked_at: Time.current)
+              safe_enqueue(15.seconds, trade.id)
+            end
+          end
+          return
+        end
+      rescue => e
+        trade.update(error: "poll error: #{e.message}", last_checked_at: Time.current)
+      end
+      safe_enqueue(30.seconds, trade.id)
+      return
+    end
+
+    # Normalize status from CLOB to our enum
+    # API response format (from /data/order/:id):
+    # - status: "LIVE", "MATCHED", "CANCELED", etc.
+    # - size_matched: amount filled (string)
+    # - original_size: total order size (string)
+    # - price: order price (string)
+    raw_status = (resp['status'] || trade.status).to_s.downcase
+    status_map = {
+      'live' => :open,
+      'open' => :open,
+      'partially_filled' => :partially_filled,
+      'partial' => :partially_filled,
+      'filled' => :filled,
+      'matched' => :filled,
+      'cancelled' => :cancelled,
+      'canceled' => :cancelled,
+      'expired' => :expired
+    }
+
+    # Detect partial fills by comparing size_matched vs original_size
+    size_matched = (resp['size_matched'] || 0).to_f
+    original_size = (resp['original_size'] || trade.size || 0).to_f
+    filled = size_matched > 0 ? size_matched : trade.filled_size.to_f
+
+    # Map API status, but we'll override based on fill data for terminal states
+    api_status = status_map[raw_status] || trade.status
+
+    # For active orders, use API status directly
+    # For terminal states (cancelled/expired), determine based on fill data
+    status = if raw_status == 'live' && filled > 0 && filled < original_size
+      :partially_filled
+    elsif raw_status == 'live'
+      :open
+    elsif [:cancelled, :expired].include?(api_status)
+      # API says cancelled/expired - determine actual status based on fills and our expiration
+      determine_terminal_status(filled, original_size, expired_by_epoch: expired_by_epoch?(trade), api_status: api_status)
+    else
+      api_status
+    end
+
+    # Log if order reached terminal state
+    error_field = nil
+    if [:cancelled, :expired, :partially_filled].include?(status) && [:cancelled, :expired].include?(api_status)
+      error_msg = resp['errorMsg'] || resp['error'] || resp['reason'] || 'No error message provided'
+      Rails.logger.warn("SimpleTrade ##{trade.id} order #{status} (API: #{api_status}): #{error_msg}")
+      Rails.logger.warn("Order response: #{resp.inspect}")
+      error_field = "#{api_status}: #{error_msg}"
+      error_field += " (filled: #{filled}/#{original_size})" if filled > 0
+    end
+
+    update_attrs = {
+      status: status,
+      filled_size: filled,
+      last_response: resp,
+      last_checked_at: Time.current,
+      error: error_field
+    }
+    # Update amount_usdc to actual filled value if there are fills
+    filled_value = calculate_filled_value(filled, trade.price)
+    update_attrs[:amount_usdc] = filled_value if filled_value
+    trade.update!(update_attrs)
+
+    # Re-enqueue while order is still active
+    # Don't re-enqueue if:
+    # 1. Trade is in a terminal state (filled, cancelled, expired, failed, skipped)
+    # 2. API says order is cancelled/expired (no more fills possible, even if partially_filled)
+    order_still_active = !trade.terminal? && ![:cancelled, :expired].include?(api_status)
+    if order_still_active
+      safe_enqueue(15.seconds, trade.id)
+    end
+  rescue => e
+    trade.update(error: e.message, last_checked_at: Time.current) if trade
+  end
+
+  private
+
+  def safe_enqueue(wait_time, simple_trade_id)
+    self.class.set(wait: wait_time).perform_later(simple_trade_id)
+  rescue => e
+    Rails.logger.error("Failed to enqueue SimpleTradeOrderPollJob for SimpleTrade #{simple_trade_id}: #{e.message}")
+    Rails.logger.error("This usually means the delayed_jobs table doesn't exist. Run: rails db:migrate")
+  end
+
+  # Determine the correct terminal status based on fill data
+  # Priority: partially_filled > filled > expired > cancelled
+  def determine_terminal_status(filled_size, original_size, expired_by_epoch:, api_status:)
+    filled_size = filled_size.to_f
+    original_size = original_size.to_f
+
+    if filled_size > 0 && filled_size < original_size
+      :partially_filled
+    elsif filled_size > 0 && filled_size >= original_size
+      :filled
+    elsif expired_by_epoch
+      :expired
+    else
+      api_status || :cancelled
+    end
+  end
+
+  # Check if order expired based on our expiration_epoch
+  def expired_by_epoch?(trade)
+    trade.expiration_epoch &&
+      trade.expiration_epoch > 0 &&
+      Time.current >= Time.at(trade.expiration_epoch)
+  end
+
+  # Calculate filled value: filled_size * price
+  def calculate_filled_value(filled_size, price)
+    return nil unless filled_size && filled_size > 0 && price && price > 0
+    (filled_size.to_f * price.to_f).round(6)
+  end
+end

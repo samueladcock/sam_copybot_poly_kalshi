@@ -1,0 +1,20 @@
+{
+  "name": "autoclaim",
+  "version": "1.0.0",
+  "scripts": {
+    "dev": "ts-node dev.ts",
+    "build": "tsc",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@polymarket/clob-client": "^5.2.1",
+    "dotenv": "^16.4.0",
+    "ethers": "^5.7.2"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@vercel/node": "^3.0.0",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.3.3"
+  }
+}

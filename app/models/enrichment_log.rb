@@ -1,5 +1,6 @@
 class EnrichmentLog < ApplicationRecord
   # Associations
+  belongs_to :admin_user, optional: true
   belongs_to :api_request_log
   belongs_to :polymarket_trade, optional: true
   
@@ -23,6 +24,7 @@ class EnrichmentLog < ApplicationRecord
   
   # Callbacks
   before_create :set_started_at
+  before_create :assign_admin_user_from_sources
   before_save :calculate_duration
   
   # Class methods
@@ -59,12 +61,13 @@ class EnrichmentLog < ApplicationRecord
       self.reason = result[:reason] || "No trade data could be extracted"
       self.raw_enrichment_data = result
     elsif result.is_a?(PolymarketTrade)
-      # Trade was created
+      # Trade was created - don't store extracted_data to prevent TOAST bloat
+      # The data is already in PolymarketTrade.raw_data, no need to duplicate
       self.status = :success
       self.result_type = "trade_created"
       self.reason = "Successfully created PolymarketTrade ##{result.id}"
       self.polymarket_trade = result
-      self.extracted_data = result.raw_data
+      # self.extracted_data = result.raw_data  # Removed to prevent TOAST bloat
     elsif result == :already_exists
       # Trade already exists
       self.status = :skipped
@@ -124,6 +127,12 @@ class EnrichmentLog < ApplicationRecord
     if started_at && completed_at
       self.duration_seconds = completed_at - started_at
     end
+  end
+
+  def assign_admin_user_from_sources
+    # CRITICAL: Prioritize api_request_log's admin_user to prevent data leak
+    # The api_request_log represents the webhook owner (who should own this enrichment)
+    self.admin_user ||= api_request_log&.admin_user || polymarket_trade&.admin_user
   end
 end
 

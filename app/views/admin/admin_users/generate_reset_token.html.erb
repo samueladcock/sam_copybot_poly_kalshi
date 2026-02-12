@@ -1,0 +1,71 @@
+<div id="title_bar" class="title_bar">
+  <div id="titlebar_left">
+    <span class="breadcrumb">
+      <%= link_to "Admin Users", admin_admin_users_path %>
+      <%= link_to @reset_token.admin_user.email, admin_admin_user_path(@reset_token.admin_user) %>
+    </span>
+    <h2 id="page_title">Password Reset Token Generated</h2>
+  </div>
+</div>
+
+<div id="main_content_wrapper">
+  <div id="main_content">
+    <div class="panel">
+      <h3>Password Reset Token</h3>
+      
+      <div style="margin: 20px 0;">
+        <p style="margin-bottom: 10px;">
+          <strong>Share this link with <%= @reset_token.admin_user.email %>:</strong>
+        </p>
+        
+        <div style="background: #f5f5f5; padding: 15px; border-radius: 4px; margin: 10px 0; font-family: monospace; word-break: break-all;">
+          <%= reset_password_url(token: @reset_token.token) %>
+        </div>
+        
+        <button onclick="copyToClipboard()" style="margin-top: 10px; padding: 8px 16px; background: #5e6469; color: white; border: none; border-radius: 4px; cursor: pointer;">
+          📋 Copy Link
+        </button>
+      </div>
+      
+      <div style="margin: 20px 0; padding: 15px; background: #fff3cd; border-left: 4px solid #ffc107; border-radius: 4px;">
+        <p style="margin: 0; color: #856404;">
+          <strong>⚠️ Important:</strong> This token expires in 24 hours and can only be used once.
+        </p>
+      </div>
+      
+      <div style="margin-top: 20px;">
+        <%= link_to "← Back to Admin User", admin_admin_user_path(@reset_token.admin_user), class: "button" %>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+function copyToClipboard() {
+  const url = '<%= reset_password_url(token: @reset_token.token) %>';
+  
+  // Modern way
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(url).then(() => {
+      alert('Reset link copied to clipboard!');
+    });
+  } else {
+    // Fallback
+    const textArea = document.createElement("textarea");
+    textArea.value = url;
+    textArea.style.position = "fixed";
+    textArea.style.left = "-999999px";
+    document.body.appendChild(textArea);
+    textArea.focus();
+    textArea.select();
+    try {
+      document.execCommand('copy');
+      alert('Reset link copied to clipboard!');
+    } catch (err) {
+      alert('Failed to copy. Please copy manually.');
+    }
+    document.body.removeChild(textArea);
+  }
+}
+</script>
+

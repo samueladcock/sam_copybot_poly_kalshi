@@ -28,13 +28,97 @@ class PolymarketClient
 
   def trades_for_user(addr, limit: 200)
     r = self.class.get("https://data-api.polymarket.com/trades", query: { user: addr, limit: limit, sortBy: "TIMESTAMP", sortDirection: "DESC", takersOnly: false })
-    
+
     unless r.success?
       Rails.logger.warn("Polymarket API error for trades: #{r.code} - #{r.body}")
       return []
     end
-    
+
     parse_response(r)
+  end
+
+  # Get total value of user's positions
+  # Returns the total USD value or nil on error
+  def get_position_value(user_address)
+    return nil unless user_address.present?
+
+    r = self.class.get("https://data-api.polymarket.com/value", query: { user: user_address })
+
+    unless r.success?
+      Rails.logger.warn("Polymarket API error for position value: #{r.code} - #{r.body}")
+      return nil
+    end
+
+    parsed = r.parsed_response
+    # Response format: [{ "user": "0x...", "value": 123 }]
+    if parsed.is_a?(Array) && parsed.first
+      parsed.first["value"]&.to_f
+    elsif parsed.is_a?(Hash)
+      parsed["value"]&.to_f
+    else
+      nil
+    end
+  rescue => e
+    Rails.logger.error("Error fetching position value for #{user_address}: #{e.message}")
+    nil
+  end
+
+  # Get position value for a specific market (by condition_id) and outcome side
+  # Returns the USD value of the user's position for that specific outcome, or 0.0 on error
+  def get_market_position_value(user_address, condition_id, outcome)
+    return 0.0 unless user_address.present? && condition_id.present?
+
+    r = self.class.get(
+      "https://data-api.polymarket.com/positions",
+      query: {
+        user: user_address,
+        market: condition_id,
+        sizeThreshold: 0
+      }
+    )
+
+    unless r.success?
+      Rails.logger.warn("Polymarket API error for market position value: #{r.code} - #{r.body}")
+      return 0.0
+    end
+
+    positions = parse_response(r)
+    return 0.0 unless positions.is_a?(Array)
+
+    # Only count the position for the specific outcome (Yes or No), not both
+    if outcome.present?
+      positions = positions.select { |p| p["outcome"]&.to_s&.downcase == outcome.to_s.downcase }
+    end
+
+    positions.sum { |p| (p["curValue"] || 0).to_f }
+  rescue => e
+    Rails.logger.error("Error fetching market position value for #{user_address}/#{condition_id}/#{outcome}: #{e.message}")
+    0.0
+  end
+
+  # Get redeemable positions (resolved markets with winning positions)
+  # Returns positions that are redeemable and have positive PnL
+  def get_redeemable_positions(user_address, min_pnl: 0)
+    return [] unless user_address.present?
+
+    r = self.class.get(
+      "https://data-api.polymarket.com/positions",
+      query: {
+        user: user_address,
+        sizeThreshold: 0.1,
+        redeemable: true,
+        limit: 100,
+        offset: 0
+      }
+    )
+
+    unless r.success?
+      Rails.logger.warn("Polymarket API error for redeemable positions: #{r.code}")
+      return []
+    end
+
+    positions = parse_response(r)
+    positions.select { |p| (p["cashPnl"] || 0).to_f > min_pnl }
   end
 
   # Direct lookup by token_id/condition_id using Gamma API

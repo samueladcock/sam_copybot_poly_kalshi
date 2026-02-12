@@ -122,6 +122,10 @@ class PolymarketEnricher
     
     log_debug("Final market data - Title: #{market_title}, Outcome: #{outcome}, Slug: #{trade_data[:slug]}")
     
+    # Parse datetime fields if they're strings
+    event_start = parse_datetime_field(trade_data[:event_start_time] || trade_data[:game_start_time])
+    event_end = parse_datetime_field(trade_data[:event_end_time] || trade_data[:end_date_iso])
+    
     # Update the trade with data (using trade_data which has all critical fields)
     trade.update!(
       # Market information (critical - from trade_data)
@@ -150,10 +154,14 @@ class PolymarketEnricher
       user_address: trade_data[:user],
       proxy_wallet: trade_data[:proxy_wallet] || trade_data[:user],
       
+      # Event/Game metadata (optional - may be nil)
+      event_title: trade_data[:event_title],
+      event_start_time: event_start,
+      event_end_time: event_end,
+      game_id: trade_data[:game_id],
+      
       # Additional metadata (optional - may be nil)
       icon_url: trade_data[:icon],
-      game_start_time: trade_data[:game_start_time],
-      end_date_iso: trade_data[:end_date_iso],
       category: trade_data[:category],
       description: trade_data[:description],
       raw_data: trade_data,
@@ -219,10 +227,33 @@ class PolymarketEnricher
         slug: match["slug"],                      # Market slug
         event_slug: match["eventSlug"],
         outcome_index: match["outcomeIndex"],     # 0 or 1 for binary markets
-        asset: match["asset"],                    # Token ID
+        asset: match["asset"],                    # May be token id (not guaranteed)
         icon: match["icon"],                      # Market icon URL
         maker_or_taker: determine_maker_or_taker(activities, match["proxyWallet"])
       }
+
+      # Ensure token_id is populated
+      # Priority: explicit tokenId from API → asset if it looks like token id → derive from slug + outcome_index
+      token_id = match["tokenId"] || match["token_id"]
+      token_id ||= data[:asset] if data[:asset].to_s.length > 40 # heuristic: long hex/id strings
+
+      if token_id.nil? && match["slug"].present? && match["outcomeIndex"].is_a?(Integer)
+        begin
+          market_resp = @client.market_with_events(match["slug"]) || @client.market_by_slug(match["slug"]) rescue nil
+          market_resp = market_resp.first if market_resp.is_a?(Array)
+          if market_resp
+            clob_token_ids = market_resp["clobTokenIds"]
+            clob_token_ids = JSON.parse(clob_token_ids) if clob_token_ids.is_a?(String)
+            if clob_token_ids.is_a?(Array) && clob_token_ids[match["outcomeIndex"]]
+              token_id = clob_token_ids[match["outcomeIndex"]]
+            end
+          end
+        rescue => e
+          log_debug("Failed to derive token_id from slug #{match['slug']}: #{e.message}")
+        end
+      end
+
+      data[:token_id] = token_id if token_id.present?
       
       # OPTIONAL: Try to fetch additional market metadata (game times, category, description)
       # If this fails, we still have all critical copybot data above
@@ -230,7 +261,7 @@ class PolymarketEnricher
         log_debug("Attempting to fetch optional metadata for slug: #{match['slug']}")
         begin
           # For API matches, we don't need strict validation - just fetch the market
-          market = @client.market_with_events(match["slug"])
+        market = @client.market_with_events(match["slug"])
           if market
             market = market.is_a?(Array) ? market.first : market
             
@@ -266,6 +297,21 @@ class PolymarketEnricher
           end
         rescue => e
           log_debug("⚠️  Optional metadata fetch failed: #{e.message} - continuing with API match data")
+        end
+      end
+
+      # If token_id still missing but we have market_response in raw_json, try again
+      if data[:token_id].blank? && data.dig(:raw_json, :market)
+        begin
+          market = data.dig(:raw_json, :market)
+          clob_token_ids = market["clobTokenIds"]
+          clob_token_ids = JSON.parse(clob_token_ids) if clob_token_ids.is_a?(String)
+          if clob_token_ids.is_a?(Array) && data[:outcome_index].is_a?(Integer)
+            derived = clob_token_ids[data[:outcome_index]]
+            data[:token_id] = derived if derived.present?
+          end
+        rescue => e
+          log_debug("Failed late-derive token_id from market raw_json: #{e.message}")
         end
       end
       
@@ -698,5 +744,22 @@ class PolymarketEnricher
     return "Matched in Polymarket API (#{matches.count} records)" if matches.any?
     return "Has token transfers" if is_polymarket
     "Not a Polymarket transaction"
+  end
+
+  # Helper to parse datetime fields that might be strings or already Time objects
+  def parse_datetime_field(value)
+    return nil if value.nil?
+    return value if value.is_a?(Time) || value.is_a?(DateTime)
+    
+    # If it's a string, try to parse it
+    if value.is_a?(String)
+      begin
+        Time.parse(value)
+      rescue ArgumentError, TypeError
+        nil
+      end
+    else
+      nil
+    end
   end
 end

@@ -1,0 +1,378 @@
+ActiveAdmin.register SimpleTrade do
+  menu label: -> { inline_svg_tag('heroicons/currency-dollar-outline.svg', class: 'w-4 h-4 mr-1') + 'Copy Orders' }
+
+  # actions :all, except: [:new, :create, :destroy]
+
+  preserve_default_filters!
+  remove_filter :raw_data
+
+  batch_action :sync_order_ids, confirm: "Attempt to sync order_ids for selected orders?" do |ids|
+    synced = 0
+    failed = 0
+    skipped = 0
+
+    SimpleTrade.where(id: ids).find_each do |trade|
+      if trade.terminal?
+        skipped += 1
+        next
+      elsif trade.order_id.present?
+        skipped += 1
+        next
+      elsif !trade.copybot_watcher
+        failed += 1
+        next
+      end
+
+      if trade.sync_order_id_from_api
+        synced += 1
+      else
+        failed += 1
+      end
+    end
+
+    message = "Synced: #{synced}, Failed: #{failed}, Skipped: #{skipped}"
+    redirect_to collection_path, notice: message
+  end
+
+  scope :all, default: true
+  scope :pending
+  scope :open
+  scope :partially_filled
+  scope :filled
+  scope :cancelled
+  scope :expired
+  scope :failed
+  scope :skipped
+
+  filter :status, as: :select, collection: SimpleTrade.statuses
+  filter :side, as: :select, collection: ['BUY', 'SELL']
+  filter :copybot_watcher,
+         as: :select,
+         collection: -> {
+           scope = CopybotWatcher.joins(:polymarket_account)
+           scope = if current_admin_user.superadmin?
+                     scope.all
+                   else
+                     scope.where(polymarket_accounts: { admin_user_id: current_admin_user.id })
+                   end
+           scope.order(:id).map { |w| ["Watcher ##{w.id} (#{w.source_wallet_address.first(6)}...#{w.source_wallet_address.last(4)})", w.id] }
+         }
+  filter :admin_user,
+         label: 'Admin User',
+         collection: -> { AdminUser.order(:email).pluck(:email, :id) },
+         if: proc { current_admin_user.superadmin? }
+  filter :transaction_hash
+  filter :price
+  filter :size
+  filter :expiration_epoch
+  filter :created_at
+
+  index do
+    selectable_column
+    id_column
+    column :status do |trade|
+      status_tag trade.status, class: case trade.status
+        when 'open' then 'warning'
+        when 'partially_filled' then 'orange'
+        when 'filled' then 'ok'
+        when 'cancelled', 'expired' then 'default'
+        when 'failed' then 'error'
+        when 'skipped' then 'warning'
+        else ''
+      end
+    end
+    column :side do |trade|
+      css = trade.side == 'BUY' ? 'yes' : 'error'
+      status_tag trade.side, class: css
+    end
+    column :price do |trade|
+      number_to_currency(trade.price)
+    end
+    column :size
+    column :filled_size do |trade|
+      if trade.filled_size && trade.filled_size > 0
+        number_with_precision(trade.filled_size, precision: 2)
+      else
+        '-'
+      end
+    end
+    column 'Intended $', :intended_value do |trade|
+      # What the order tried to transact (size * price)
+      if trade.size && trade.price
+        number_to_currency(trade.size * trade.price)
+      else
+        '-'
+      end
+    end
+    column 'Filled $', :filled_value do |trade|
+      # Filled value = filled_size * price
+      if trade.filled_size && trade.filled_size > 0 && trade.price
+        number_to_currency(trade.filled_size * trade.price)
+      else
+        '-'
+      end
+    end
+    column 'Funder', :funder_address do |trade|
+      if trade.copybot_watcher&.polymarket_account&.funder_address
+        addr = trade.copybot_watcher.polymarket_account.funder_address
+        link_to addr.first(6) + '...' + addr.last(4), "https://polymarket.com/profile/#{addr}", target: '_blank'
+      end
+    end
+    column 'Watchlist', :source_wallet_address do |trade|
+      if trade.copybot_watcher&.source_wallet_address
+        addr = trade.copybot_watcher.source_wallet_address
+        link_to addr.first(6) + '...' + addr.last(4), "https://polymarket.com/profile/#{addr}", target: '_blank'
+      end
+    end
+    column :market do |trade|
+      next unless trade.event_slug.present?
+
+      content_tag(:div, style: 'min-width: 420px;') do
+        iframe = tag.iframe(
+          '',
+          title: 'polymarket-market-iframe',
+          src: "https://embed.polymarket.com/market.html?market=#{trade.event_slug}&features=volume&theme=dark&creator=jenjun",
+          width: 420,
+          height: 200,
+          frameborder: 0,
+          style: 'border: none; border-radius: 8px;'
+        )
+        iframe
+      end
+    end
+    column :transaction_hash do |trade|
+      if trade.transaction_hash.present?
+        link_to trade.transaction_hash.first(10) + '...', trade.transaction_hash
+      end
+    end
+    column :expiration_epoch do |trade|
+      if trade.expiration_epoch
+        Time.at(trade.expiration_epoch).utc
+      end
+    end
+    column :error
+    column :last_checked_at do |trade|
+      if trade.last_checked_at
+        time_ago_in_words(trade.last_checked_at) + ' ago'
+      else
+        '-'
+      end
+    end
+    column :created_at
+    actions
+  end
+
+  show do
+    if !resource.order_id.present? && !resource.terminal? && resource.copybot_watcher
+      panel 'Missing Order ID', style: 'background-color: #fffbea; border: 1px solid #ffd666;' do
+        para 'This order does not have an order_id, which is needed for status tracking.'
+        para 'Click "Sync Order ID" above to attempt to match this order with one from the CLOB API.'
+        para 'The system will match by: token_id, side, price (±5¢), size (±10%), and timestamp (±5min).'
+      end
+    end
+
+    attributes_table do
+      row :id
+      row :status do |trade|
+        status_tag trade.status
+      end
+      row :side
+      row :price do |trade|
+        number_to_currency(trade.price)
+      end
+      row :size
+      row :order_id
+      row :filled_size do |trade|
+        number_with_precision(trade.filled_size, precision: 6) if trade.filled_size
+      end
+      row 'Intended Value' do |trade|
+        # What the order tried to transact (size * price)
+        if trade.size && trade.price
+          number_to_currency(trade.size * trade.price)
+        end
+      end
+      row 'Filled Value' do |trade|
+        # Filled value = filled_size * price
+        if trade.filled_size && trade.filled_size > 0 && trade.price
+          number_to_currency(trade.filled_size * trade.price)
+        else
+          '-'
+        end
+      end
+      row :expiration_epoch do |trade|
+        trade.expiration_epoch ? Time.at(trade.expiration_epoch).utc : nil
+      end
+      row :game_start_time
+      row :copybot_watcher
+      row :admin_user
+      row 'Funder Address' do |trade|
+        if trade.copybot_watcher&.polymarket_account&.funder_address
+          addr = trade.copybot_watcher.polymarket_account.funder_address
+          link_to addr, "https://polymarket.com/profile/#{addr}", target: '_blank'
+        end
+      end
+      row 'Watchlist Wallet' do |trade|
+        if trade.copybot_watcher&.source_wallet_address
+          addr = trade.copybot_watcher.source_wallet_address
+          link_to addr, "https://polymarket.com/profile/#{addr}", target: '_blank'
+        end
+      end
+      row :api_request_log do |trade|
+        link_to "ApiRequestLog ##{trade.api_request_log_id}", admin_api_request_log_path(trade.api_request_log) if trade.api_request_log
+      end
+      row :transaction_hash
+      row :clob_token_id
+      row :user_address
+      row :proxy_wallet
+      row :error
+      row :last_checked_at
+      row :created_at
+      row :updated_at
+    end
+
+    panel 'Last API Response' do
+      if resource.last_response
+        pre JSON.pretty_generate(resource.last_response)
+      else
+        para 'No API response recorded', style: 'color: #999;'
+      end
+    end
+  end
+
+  member_action :retry_place_bet, method: :post do
+    begin
+      resource.update!(status: :pending, error: nil)
+      resource.place_bet!
+      redirect_to admin_simple_trade_path(resource), notice: "Bet re-submitted successfully."
+    rescue => e
+      redirect_to admin_simple_trade_path(resource), alert: "Failed to place bet: #{e.message}"
+    end
+  end
+
+  action_item :retry, only: :show, if: proc { resource.failed? || resource.skipped? } do
+    link_to "Retry Bet", retry_place_bet_admin_simple_trade_path(resource), method: :post, data: { confirm: "Re-submit bet for this trade?" }
+  end
+
+  member_action :sync_order_id, method: :post do
+    if resource.terminal?
+      redirect_to admin_simple_trade_path(resource), alert: 'Cannot sync terminal orders'
+    elsif !resource.copybot_watcher
+      redirect_to admin_simple_trade_path(resource), alert: 'Order has no copybot_watcher (cannot sync without account)'
+    elsif resource.order_id.present?
+      redirect_to admin_simple_trade_path(resource), notice: 'Order already has order_id'
+    else
+      if resource.sync_order_id_from_api
+        redirect_to admin_simple_trade_path(resource), notice: 'Successfully synced order_id and started polling'
+      else
+        redirect_to admin_simple_trade_path(resource), alert: 'Could not find matching order in CLOB API. Order may already be filled or cancelled. Try "Debug Matching" to see details.'
+      end
+    end
+  end
+
+  member_action :debug_matching, method: :get do
+    debug_info = resource.debug_order_matching
+
+    # Just render as JSON for now - simpler and more reliable
+    render json: debug_info, status: :ok
+  end
+
+  member_action :refresh_status, method: :post do
+    if resource.failed?
+      redirect_to admin_simple_trade_path(resource), alert: 'Cannot refresh failed orders'
+    elsif !resource.order_id.present?
+      redirect_to admin_simple_trade_path(resource), alert: 'Order has no order_id to poll. Try "Sync Order ID" first.'
+    elsif !resource.copybot_watcher
+      redirect_to admin_simple_trade_path(resource), alert: 'Order has no copybot_watcher (cannot poll without account)'
+    else
+      begin
+        SimpleTradeOrderPollJob.perform_later(resource.id)
+        redirect_to admin_simple_trade_path(resource), notice: 'Status refresh started'
+      rescue => e
+        Rails.logger.error("Failed to enqueue SimpleTradeOrderPollJob: #{e.message}")
+        redirect_to admin_simple_trade_path(resource), alert: "Failed to start refresh: #{e.message}"
+      end
+    end
+  end
+
+  action_item :sync_order_id, only: :show,
+    if: proc { !resource.terminal? && !resource.order_id.present? && resource.copybot_watcher.present? } do
+    link_to "Sync Order ID", sync_order_id_admin_simple_trade_path(resource),
+      method: :post,
+      data: { confirm: "Attempt to sync order_id from CLOB API by matching order attributes?" }
+  end
+
+  action_item :debug_matching, only: :show,
+    if: proc { !resource.order_id.present? && resource.copybot_watcher.present? } do
+    link_to "Debug Matching", debug_matching_admin_simple_trade_path(resource)
+  end
+
+  action_item :refresh_status, only: :show,
+    if: proc { !resource.terminal? && resource.order_id.present? && resource.copybot_watcher.present? } do
+    link_to "Refresh Status", refresh_status_admin_simple_trade_path(resource),
+      method: :post,
+      data: { confirm: "Refresh order status from Polymarket?" }
+  end
+
+  # CSV export
+  csv do
+    column :id
+    column :status
+    column :side
+    column :price
+    column :size
+    column :order_id
+    column :filled_size
+    column :remaining_size do |trade|
+      if trade.size && trade.filled_size
+        (trade.size - trade.filled_size).round(6)
+      else
+        trade.size
+      end
+    end
+    column :fill_percent do |trade|
+      if trade.size && trade.size > 0 && trade.filled_size
+        ((trade.filled_size / trade.size) * 100).round(2)
+      else
+        0.0
+      end
+    end
+    column :intended_value do |trade|
+      # What the order tried to transact (size * price)
+      trade.size && trade.price ? (trade.size * trade.price).round(6) : nil
+    end
+    column :filled_value do |trade|
+      # Filled value = filled_size * price
+      if trade.filled_size && trade.filled_size > 0 && trade.price
+        (trade.filled_size * trade.price).round(6)
+      end
+    end
+    column :transaction_hash
+    column :event_slug
+    column :clob_token_id
+    column :user_address
+    column :proxy_wallet
+    column :neg_risk
+    column :game_start_time
+    column :expiration_epoch do |trade|
+      trade.expiration_epoch ? Time.at(trade.expiration_epoch).utc : nil
+    end
+    column :placed_at
+    column :error
+    column :last_checked_at
+    column :copybot_watcher_id
+    column :admin_user_id
+    column :created_at
+    column :updated_at
+  end
+
+  controller do
+    def scoped_collection
+      if current_admin_user.superadmin?
+        super
+      else
+        super.where(admin_user_id: current_admin_user.id)
+      end
+    end
+  end
+end
+

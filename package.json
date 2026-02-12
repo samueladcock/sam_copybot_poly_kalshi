@@ -1,4 +1,8 @@
 {
+  "name": "copybot",
+  "version": "1.0.0",
+  "description": "This Rails application was generated from h1 Rails",
+  "main": "tailwind-active_admin.config.js",
   "devDependencies": {
     "tailwindcss": "^3.4.13"
   },
@@ -7,6 +11,11 @@
   },
 
   "scripts": {
-    "build:activeadmin": "./node_modules/.bin/tailwindcss -c ./tailwind-active_admin.config.js -i ./app/assets/stylesheets/active_admin.css -o ./public/stylesheets/active_admin.css --minify"
-  }
+    "build:activeadmin": "./node_modules/.bin/tailwindcss -c ./tailwind-active_admin.config.js -i ./app/assets/stylesheets/active_admin.css -o ./public/stylesheets/active_admin.css --minify",
+    "build:css": "tailwindcss -i ./app/assets/stylesheets/active_admin.css -o ./app/assets/builds/active_admin.css --minify -c tailwind-active_admin.config.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC"
 }
+

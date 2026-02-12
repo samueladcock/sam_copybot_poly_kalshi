@@ -1,39 +1,46 @@
 class PolymarketAccount < ApplicationRecord
   belongs_to :admin_user
   
-  # Encrypt the signer private key
-  encrypts :encrypted_signer_key
+  # Encrypt the funder private key (needed for EIP-712 order signing)
+  encrypts :encrypted_funder_key
+  
+  # Signature types for Polymarket orders
+  # 0 = EOA (Externally Owned Account - standard Ethereum wallet) - DEPRECATED
+  # 1 = POLY_GNOSIS_SAFE (Magic/email authentication - recommended)
+  # 2 = POLY_PROXY (Browser wallet like MetaMask/Coinbase)
+  SIGNATURE_TYPE_EOA = 0           # Legacy
+  SIGNATURE_TYPE_MAGIC = 1         # Magic/email (recommended)
+  SIGNATURE_TYPE_PROXY = 2         # Browser wallet
   
   enum status: { pending: 0, active: 1, error: 2 }
   
-  validates :name, :signer_address, :funder_address, presence: true
-  validates :signer_address, uniqueness: true
+  validates :name, :funder_address, :api_key, :api_secret, :api_passphrase, presence: true
   validates :funder_address, format: { with: /\A0x[a-fA-F0-9]{40}\z/ }
-
-  after_create :get_api_credentials!
+  validates :signature_type, inclusion: { in: [0, 1, 2] }
   
-  # Check if ready to trade
+  # Check if ready to trade (no approval needed anymore)
   def ready_to_trade?
-    approval_completed? && active?
+    active? && api_key.present? && api_secret.present? && api_passphrase.present? && encrypted_funder_key.present?
   end
   
-  # Get decrypted signer key
-  def signer_key
-    if encrypted_signer_key.blank?
-      create_new_signer_key!
+  # Human-readable signature type
+  def signature_type_name
+    case signature_type
+    when SIGNATURE_TYPE_EOA
+      "EOA (Legacy)"
+    when SIGNATURE_TYPE_MAGIC
+      "Magic/Email"
+    when SIGNATURE_TYPE_PROXY
+      "Browser Wallet"
     else
-      ::Eth::Key.new(priv: encrypted_signer_key)
+      "Unknown (#{signature_type})"
     end
   end
-
-  def create_new_signer_key!
-    new_address = ::Eth::Key.new
-    update(signer_address: new_address.address.to_s, encrypted_signer_key: new_address.private_hex)
-    new_address
-  end
-
-  def get_api_credentials!
-    @creds ||= PolymarketAccountCreator.create_or_derive_api_key(signer_key: signer_key)
+  
+  # Get decrypted funder key for order signing
+  def funder_key
+    return nil if encrypted_funder_key.blank?
+    ::Eth::Key.new(priv: encrypted_funder_key)
   end
   
   # Console helper: Get CLOB client instance

@@ -1,0 +1,40 @@
+<div class="container" style="max-width: 520px; margin: 40px auto;">
+  <h1 style="font-size: 22px; font-weight: 700; margin-bottom: 16px;">Create Admin Account</h1>
+  <p style="color: #666; margin-bottom: 20px;">Register a basic admin account to access the dashboard.</p>
+
+  <%= form_with model: @admin_user, url: admin_registration_path(key: params[:key]), method: :post, local: true, data: { turbo: false, "hx-boost": "false", "hx-disable": true } do |f| %>
+    <%= hidden_field_tag :invite_key, (params[:key].presence || params[:invite_key].presence), required: true %>
+    <div style="margin-bottom: 12px;">
+      <%= f.label :first_name %>
+      <%= f.text_field :first_name, class: "input", style: "width:100%; padding:10px;" %>
+    </div>
+
+    <div style="margin-bottom: 12px;">
+      <%= f.label :last_name %>
+      <%= f.text_field :last_name, class: "input", style: "width:100%; padding:10px;" %>
+    </div>
+
+    <div style="margin-bottom: 12px;">
+      <%= f.label :email %>
+      <%= f.email_field :email, required: true, class: "input", style: "width:100%; padding:10px;" %>
+    </div>
+
+    <div style="margin-bottom: 12px;">
+      <%= f.label :password %>
+      <%= f.password_field :password, required: true, class: "input", style: "width:100%; padding:10px;" %>
+    </div>
+
+    <div style="margin-bottom: 16px;">
+      <%= f.label :password_confirmation %>
+      <%= f.password_field :password_confirmation, required: true, class: "input", style: "width:100%; padding:10px;" %>
+    </div>
+
+    <%= f.submit "Create Account", class: "button", style: "padding: 10px 16px; background:#111827; color:white; border-radius: 6px;" %>
+  <% end %>
+
+  <div style="margin-top: 14px;">
+    <%= link_to "Back to Admin Login", new_admin_user_session_path %>
+  </div>
+</div>
+
+

@@ -14,4 +14,4 @@ test:
 
 production:
   <<: *default
-  database: copybot_production
+  url: <%= ENV['DATABASE_URL'] %>

@@ -1,0 +1,13 @@
+{
+  "functions": {
+    "api/redeem.ts": {
+      "maxDuration": 60
+    }
+  },
+  "crons": [
+    {
+      "path": "/api/redeem",
+      "schedule": "0 */6 * * *"
+    }
+  ]
+}

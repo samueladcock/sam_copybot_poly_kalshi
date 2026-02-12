@@ -12,3 +12,11 @@ Rails.application.config.assets.version = '1.0'
 # Rails.application.config.assets.precompile += %w( admin.js admin.css )
 
 Rails.application.config.assets.paths << Rails.root.join("app", "javascript")
+
+# Prevent Sass from processing already-compiled Tailwind CSS files
+# This ensures CSS files in app/assets/builds/ are not processed by SassC
+Rails.application.config.assets.configure do |env|
+  if defined?(Sprockets::SassProcessor)
+    env.unregister_postprocessor 'text/css', Sprockets::SassProcessor
+  end
+end

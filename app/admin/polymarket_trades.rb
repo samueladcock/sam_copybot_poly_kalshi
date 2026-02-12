@@ -1,6 +1,6 @@
 ActiveAdmin.register PolymarketTrade do
-
-  menu label: -> { inline_svg_tag('heroicons/chart-bar-outline.svg',class:"w-4 h-4 mr-1") + 'Polymarket Trades' }
+  menu false
+  # menu label: -> { inline_svg_tag('heroicons/chart-bar-outline.svg',class:"w-4 h-4 mr-1") + 'Polymarket Trades' }
   
   # Specify parameters which should be permitted for assignment
   permit_params :status, :wallet_id
@@ -25,6 +25,9 @@ ActiveAdmin.register PolymarketTrade do
   filter :user_address
   filter :proxy_wallet
   filter :wallet
+  filter :admin_user, as: :select, label: 'Admin User',
+         collection: -> { AdminUser.order(:email).pluck(:email, :id) },
+         if: proc { current_admin_user.superadmin? }
   filter :amount_usdc
   filter :transaction_hash
   filter :condition_id
@@ -484,6 +487,16 @@ ActiveAdmin.register PolymarketTrade do
     column :webhook_received_at
     column :enriched_at
     column :created_at
+  end
+
+  controller do
+    def scoped_collection
+      if current_admin_user.superadmin?
+        super
+      else
+        super.where(admin_user_id: current_admin_user.id)
+      end
+    end
   end
 end
 

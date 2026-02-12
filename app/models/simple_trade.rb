@@ -1,0 +1,702 @@
+class SimpleTrade < ApplicationRecord
+  belongs_to :api_request_log
+
+  belongs_to :copybot_watcher, optional: true
+  belongs_to :admin_user
+  
+  # Status enum: expanded for full order lifecycle tracking
+  # 0=pending, 1=open (was 'placed'), 2=partially_filled, 3=filled, 4=cancelled, 5=expired, 6=failed, 7=skipped
+  enum status: {
+    pending: 0,
+    open: 1,              # Was 'placed' - semantically same
+    partially_filled: 2,  # NEW - order partially executed
+    filled: 3,            # NEW - order fully executed
+    cancelled: 4,         # NEW - order cancelled
+    expired: 5,           # NEW - order expired
+    failed: 6,            # Changed from 2 - bet placement failed
+    skipped: 7            # Changed from 3 - bet skipped due to filters
+  }
+
+  # Validation: order_id requires copybot_watcher for API polling
+  validate :order_id_requires_watcher
+
+  after_create :place_bet!, if: :pending?
+  after_create_commit :enqueue_poll_if_needed
+
+  # Check if order is in terminal state (no more polling needed)
+  def terminal?
+    filled? || cancelled? || expired? || failed? || skipped?
+  end
+
+  # Attempt to sync order_id from CLOB API by matching order attributes
+  # Checks active orders by asset_id
+  # Returns true if order_id was found and synced, false otherwise
+  def sync_order_id_from_api
+    return false unless copybot_watcher
+    return true if order_id.present? # Already have order_id
+
+    account = copybot_watcher.polymarket_account
+    client = PolymarketClobClient.new(account: account)
+
+    # Get orders filtered by asset_id (token_id) for efficiency
+    orders = client.get_orders(asset_id: clob_token_id) || []
+    matched_order = orders.find { |order| matches_order?(order) }
+
+    # If not found with asset_id filter, try all orders
+    if !matched_order
+      Rails.logger.info("Order not found with asset_id filter, checking all orders...")
+      all_orders = client.get_orders || []
+      matched_order = all_orders.find { |order| matches_order?(order) }
+    end
+
+    if matched_order
+      order_id_value = matched_order['id'] || matched_order['orderID'] || matched_order['orderId']
+
+      # Determine status from matched order
+      # API response uses: LIVE, MATCHED, CANCELED, etc.
+      raw_status = (matched_order['status'] || '').to_s.downcase
+      size_matched = (matched_order['size_matched'] || matched_order['sizeMatched'] || 0).to_f
+      original_size_val = (matched_order['original_size'] || matched_order['originalSize'] || size).to_f
+
+      synced_status = case raw_status
+        when 'live', 'open'
+          size_matched > 0 && size_matched < original_size_val ? :partially_filled : :open
+        when 'filled', 'matched' then :filled
+        when 'cancelled', 'canceled' then :cancelled
+        when 'expired' then :expired
+        else self.status # Keep current status if unclear
+      end
+
+      Rails.logger.info("✓ Synced order_id for SimpleTrade ##{id}: #{order_id_value} (status: #{synced_status}, filled: #{size_matched}/#{original_size_val})")
+
+      # Update with order_id and status
+      update!(
+        order_id: order_id_value,
+        status: synced_status,
+        last_response: matched_order,
+        last_checked_at: Time.current,
+        filled_size: size_matched,
+        avg_fill_price: (matched_order['price'] || 0).to_f
+      )
+
+      # Enqueue polling job only if not terminal
+      enqueue_poll_if_needed unless terminal?
+      true
+    else
+      Rails.logger.warn("✗ Could not find matching order for SimpleTrade ##{id}")
+      false
+    end
+  rescue => e
+    Rails.logger.error("✗ Error syncing order_id for SimpleTrade ##{id}: #{e.message}")
+    false
+  end
+
+  # Debug method to show why orders aren't matching
+  def debug_order_matching
+    return { error: 'No copybot_watcher' } unless copybot_watcher
+
+    account = copybot_watcher.polymarket_account
+    client = PolymarketClobClient.new(account: account)
+
+    # Fetch orders - first filtered by asset_id, then all
+    filtered_orders = client.get_orders(asset_id: clob_token_id) || []
+    all_orders = client.get_orders || []
+
+    format_order = lambda do |order|
+      # API response uses 'asset_id' for token ID
+      order_token_id = order['asset_id']&.to_s || order['tokenId']&.to_s || order['token_id']&.to_s
+      order_side = order['side']&.to_s&.upcase
+      order_price = order['price']&.to_f || extract_price_from_order(order)
+      order_size = order['original_size']&.to_f || extract_size_from_order(order)
+      size_matched = order['size_matched']&.to_f || 0
+
+      match_results = {
+        token_id: order_token_id == clob_token_id.to_s,
+        side: order_side == side.to_s.upcase,
+        price: order_price && (order_price - price.to_f).abs < 0.05,
+        size: order_size && (order_size - size.to_f).abs / size.to_f < 0.10
+      }
+
+      {
+        order_id: order['id'] || order['orderID'] || order['orderId'],
+        status: order['status'],
+        asset_id: order_token_id,
+        side: order_side,
+        price: order_price&.round(4),
+        original_size: order_size&.round(2),
+        size_matched: size_matched.round(2),
+        created_at: order['created_at'] || order['createdAt'],
+        match_results: match_results,
+        matches: match_results.values.all?
+      }
+    end
+
+    {
+      simple_trade: {
+        id: id,
+        clob_token_id: clob_token_id,
+        side: side,
+        price: price.to_f,
+        size: size.to_f,
+        placed_at: placed_at
+      },
+      filtered_orders_count: filtered_orders.count,
+      filtered_orders: filtered_orders.map(&format_order),
+      all_orders_count: all_orders.count,
+      all_orders: all_orders.take(20).map(&format_order) # Limit to 20 to avoid huge responses
+    }
+  rescue => e
+    { error: e.message, backtrace: e.backtrace.first(3) }
+  end
+
+  private
+
+  # Check if a CLOB API order matches this SimpleTrade
+  def matches_order?(order)
+    # Must match token_id (asset_id in API response) exactly
+    order_token_id = order['asset_id']&.to_s || order['tokenId']&.to_s || order['token_id']&.to_s
+    return false unless order_token_id == clob_token_id.to_s
+
+    # Must match side exactly
+    order_side = order['side']&.to_s&.upcase
+    return false unless order_side == side.to_s.upcase
+
+    # Price should be close (within 5 cents for slippage)
+    # API response has 'price' field directly
+    order_price = order['price']&.to_f || extract_price_from_order(order)
+    return false unless order_price && (order_price - price.to_f).abs < 0.05
+
+    # Size should be close (within 10%)
+    # API response has 'original_size' field
+    order_size = order['original_size']&.to_f || extract_size_from_order(order)
+    return false unless order_size && (order_size - size.to_f).abs / size.to_f < 0.10
+
+    # If we have placed_at, check timestamp is close (within 5 minutes)
+    created_at_field = order['created_at'] || order['createdAt']
+    if placed_at && created_at_field
+      begin
+        # created_at may be unix timestamp (string) or ISO date
+        order_created_at = if created_at_field.to_s =~ /^\d+$/
+          Time.at(created_at_field.to_i)
+        else
+          Time.parse(created_at_field.to_s)
+        end
+        return false unless (order_created_at - placed_at).abs < 300 # 5 minutes
+      rescue
+        # If we can't parse timestamp, skip this check
+      end
+    end
+
+    true
+  end
+
+  # Extract price from CLOB order response
+  def extract_price_from_order(order)
+    maker_amount = order['makerAmount']&.to_f || 0
+    taker_amount = order['takerAmount']&.to_f || 0
+    return nil if taker_amount.zero?
+
+    # For BUY orders: price = makerAmount / takerAmount (USDC / tokens)
+    # For SELL orders: price = takerAmount / makerAmount (USDC / tokens)
+    if side.to_s.upcase == 'BUY'
+      (maker_amount / 1_000_000.0) / (taker_amount / 1_000_000.0)
+    else
+      (taker_amount / 1_000_000.0) / (maker_amount / 1_000_000.0)
+    end
+  rescue
+    nil
+  end
+
+  # Extract size from CLOB order response
+  def extract_size_from_order(order)
+    taker_amount = order['takerAmount']&.to_f || 0
+    maker_amount = order['makerAmount']&.to_f || 0
+
+    # For BUY orders: size = takerAmount (tokens we're buying)
+    # For SELL orders: size = makerAmount (tokens we're selling)
+    if side.to_s.upcase == 'BUY'
+      taker_amount / 1_000_000.0
+    else
+      maker_amount / 1_000_000.0
+    end
+  rescue
+    nil
+  end
+
+  public
+
+  def place_bet!
+    unless copybot_watcher
+      update!(status: :failed, error: "Cannot place bet: copybot_watcher is missing")
+      Rails.logger.error("✗ Cannot place bet for SimpleTrade ##{id}: copybot_watcher is missing")
+      return
+    end
+
+    account = copybot_watcher.polymarket_account
+    client = PolymarketClobClient.new(account: account)
+
+    Rails.logger.info("Placing bet for SimpleTrade ##{id}")
+
+    begin
+      response = client.place_bet_simple(
+        token_id: clob_token_id,
+        side: side,
+        price: price,
+        size: size,
+        neg_risk: neg_risk,
+        expiration_epoch: expiration_epoch
+      )
+
+      # Extract order_id from response
+      order_id_value = response['orderID'] || response['orderId']
+
+      # Determine initial status from response
+      # Some orders may be immediately filled (matched), most will be open
+      raw_status = (response['status'] || '').to_s.downcase
+      initial_status = case raw_status
+        when 'live', 'open' then :open
+        when 'filled', 'matched' then :filled
+        else :open
+      end
+
+      # Update SimpleTrade with success + order tracking data
+      update!(
+        status: initial_status,
+        order_id: order_id_value,
+        placed_at: Time.current,
+        last_response: response,
+        last_checked_at: Time.current,
+        filled_size: (response['filledSize'] || response['filled'] || 0).to_f,
+        avg_fill_price: (response['avgFillPrice'] || 0).to_f,
+        error: nil
+      )
+
+      Rails.logger.info("✓ Successfully placed bet for SimpleTrade ##{id} - Order ID: #{order_id_value}, Status: #{initial_status}")
+      response
+    rescue => e
+      # Update SimpleTrade with failure
+      update!(
+        status: :failed,
+        error: e.message
+      )
+
+      Rails.logger.error("✗ Failed to place bet for SimpleTrade ##{id}: #{e.message}")
+      raise
+    end
+  end
+
+  # Create SimpleTrade from extracted trade_data and market_data
+  # Applies watcher settings: slippage, size computation, filtering
+  def self.create_from_trade_and_market_data(api_request_log:, trade_data:, market_data:, copybot_watcher:, admin_user:)
+    return nil unless trade_data && market_data
+    
+    return nil unless copybot_watcher
+
+    Rails.logger.info("Creating SimpleTrade for tx: #{trade_data[:transaction_hash]}")
+    
+    event_slug = extract_event_slug(market_data, trade_data)
+    game_start_time = extract_game_start_time(market_data, event_slug)
+    neg_risk = market_data["negRisk"] || false
+    expiration_epoch = compute_expiration_epoch(copybot_watcher, game_start_time)
+
+    # Apply event timing filter (skip live/upcoming or threshold)
+    if game_start_time
+      minutes_until_start = ((game_start_time - Time.current) / 60.0).round(2)
+
+      if copybot_watcher.skip_if_event_live? && minutes_until_start <= 0
+        Rails.logger.info("Skip if event live")
+        reason = "Event already started #{minutes_until_start.abs} minutes ago"
+        Rails.logger.info("SimpleTrade: skipping trade - #{reason}")
+        return create_skipped_trade(
+          api_request_log: api_request_log,
+          trade_data: trade_data,
+          market_data: market_data,
+          game_start_time: game_start_time,
+          neg_risk: neg_risk,
+          expiration_epoch: expiration_epoch,
+          event_slug: event_slug,
+          copybot_watcher: copybot_watcher,
+          admin_user: admin_user,
+          reason: reason,
+          price: trade_data[:price].to_f,
+          size: fallback_size(trade_data)
+        )
+      end
+
+      if copybot_watcher.skip_if_event_upcoming? && minutes_until_start > 0
+        Rails.logger.info("Skip if event upcoming")
+        reason = "Event is upcoming (starts in #{minutes_until_start} minutes)"
+        Rails.logger.info("SimpleTrade: skipping trade - #{reason}")
+        return create_skipped_trade(
+          api_request_log: api_request_log,
+          trade_data: trade_data,
+          market_data: market_data,
+          game_start_time: game_start_time,
+          neg_risk: neg_risk,
+          expiration_epoch: expiration_epoch,
+          event_slug: event_slug,
+          copybot_watcher: copybot_watcher,
+          admin_user: admin_user,
+          reason: reason,
+          price: trade_data[:price].to_f,
+          size: fallback_size(trade_data)
+        )
+      end
+
+      if copybot_watcher.skip_if_event_starts_within_minutes.present?
+        threshold = copybot_watcher.skip_if_event_starts_within_minutes
+        should_skip = false
+        
+        if threshold >= 0
+          # Positive threshold: skip if too close or already started
+          if minutes_until_start <= threshold
+            should_skip = true
+            reason = if minutes_until_start <= 0
+              "Event already started #{minutes_until_start.abs} minutes ago (threshold: #{threshold} min)"
+            else
+              "Event starts in #{minutes_until_start} minutes, below threshold of #{threshold} minutes"
+            end
+          end
+        else
+          # Negative threshold: skip only if started AND past the tolerance window
+          if minutes_until_start < threshold
+            should_skip = true
+            reason = "Event started #{minutes_until_start.abs} minutes ago, exceeds tolerance of #{threshold.abs} minutes"
+          end
+        end
+        
+        if should_skip
+          Rails.logger.info("SimpleTrade: skipping trade - #{reason}")
+          return create_skipped_trade(
+            api_request_log: api_request_log,
+            trade_data: trade_data,
+            market_data: market_data,
+            game_start_time: game_start_time,
+            neg_risk: neg_risk,
+            expiration_epoch: expiration_epoch,
+            event_slug: event_slug,
+            copybot_watcher: copybot_watcher,
+            admin_user: admin_user,
+            reason: reason,
+            price: trade_data[:price].to_f,
+            size: fallback_size(trade_data)
+          )
+        end
+      end
+    end
+    
+    # Compute target price with slippage (same logic as CopybotWatcherProcessor)
+    source_price = trade_data[:price].to_f
+    computed_price = if trade_data[:side].to_s.upcase == 'BUY'
+      apply_buy_slippage(source_price, copybot_watcher.max_slippage_cents_buy)
+    else
+      apply_sell_slippage(source_price, copybot_watcher.max_slippage_cents_sell)
+    end
+    
+    # Validate computed price
+    unless computed_price && computed_price > 0 && computed_price < 1
+      reason = "Invalid computed price after slippage: #{computed_price.inspect}"
+      Rails.logger.warn("SimpleTrade: #{reason}")
+      return create_skipped_trade(
+        api_request_log: api_request_log,
+        trade_data: trade_data,
+        market_data: market_data,
+        game_start_time: game_start_time,
+        neg_risk: neg_risk,
+        expiration_epoch: expiration_epoch,
+        event_slug: event_slug,
+        copybot_watcher: copybot_watcher,
+        admin_user: admin_user,
+        reason: reason,
+        price: trade_data[:price].to_f,
+        size: fallback_size(trade_data)
+      )
+    end
+
+    # Compute size from watcher settings (same logic as CopybotWatcherProcessor)
+    source_shares = trade_data[:shares] || trade_data[:size] || 0
+    computed_size = compute_size(copybot_watcher, source_shares, computed_price, trade_data[:side])
+
+    if computed_size.nil? || computed_size <= 0
+      reason = computed_size.nil? ? "Computed size is nil (below minimum for SELL orders)" : "Invalid computed size: #{computed_size}"
+      Rails.logger.warn("SimpleTrade: skipping trade - #{reason}")
+      return create_skipped_trade(
+        api_request_log: api_request_log,
+        trade_data: trade_data,
+        market_data: market_data,
+        game_start_time: game_start_time,
+        neg_risk: neg_risk,
+        expiration_epoch: expiration_epoch,
+        event_slug: event_slug,
+        copybot_watcher: copybot_watcher,
+        admin_user: admin_user,
+        reason: reason,
+        price: computed_price,
+        size: fallback_size(trade_data)
+      )
+    end
+
+    # Check max position value for BUY trades
+    if trade_data[:side].to_s.upcase == 'BUY' && copybot_watcher.max_position_value.present?
+      max_position = copybot_watcher.max_position_value.to_f
+      if max_position >= 1.0
+        user_address = copybot_watcher.polymarket_account&.funder_address
+        if user_address.present?
+          client = PolymarketClient.new
+          current_position_value = client.get_market_position_value(user_address, market_data["conditionId"], trade_data[:outcome])
+          trade_notional = (computed_size * computed_price).round(2)
+          total_after_trade = current_position_value + trade_notional
+
+          if total_after_trade > max_position
+            reason = "Position value $#{current_position_value.round(2)} + trade notional $#{trade_notional} = $#{total_after_trade.round(2)} exceeds max position value of $#{max_position.round(2)}"
+            Rails.logger.info("SimpleTrade: skipping trade - #{reason}")
+            return create_skipped_trade(
+              api_request_log: api_request_log,
+              trade_data: trade_data,
+              market_data: market_data,
+              game_start_time: game_start_time,
+              neg_risk: neg_risk,
+              expiration_epoch: expiration_epoch,
+              event_slug: event_slug,
+              copybot_watcher: copybot_watcher,
+              admin_user: admin_user,
+              reason: reason,
+              price: computed_price,
+              size: computed_size
+            )
+          end
+          Rails.logger.info("SimpleTrade: max position check passed - current: $#{current_position_value.round(2)}, trade: $#{trade_notional}, max: $#{max_position.round(2)}")
+        end
+      end
+    end
+
+    # Calculate expiration_epoch using watcher's expiration settings
+    # Create SimpleTrade record with computed values
+    simple_trade = create!(
+      build_common_attributes(
+        api_request_log: api_request_log,
+        trade_data: trade_data,
+        market_data: market_data,
+        copybot_watcher: copybot_watcher,
+        admin_user: admin_user,
+        game_start_time: game_start_time,
+        neg_risk: neg_risk,
+        expiration_epoch: expiration_epoch,
+        event_slug: event_slug
+      ).merge(
+        price: computed_price,
+        size: computed_size,
+        amount_usdc: (computed_size * computed_price).round(6),
+        status: :pending
+      )
+    )
+
+    Rails.logger.info("✓ Created SimpleTrade ##{simple_trade.id} - #{trade_data[:side]} #{computed_size} shares at $#{computed_price} ($#{(computed_size * computed_price).round(2)}) (source: #{source_shares} @ $#{source_price})")
+    simple_trade
+  rescue => e
+    Rails.logger.error("Failed to create SimpleTrade: #{e.message}")
+    Rails.logger.error(e.backtrace.first(5).join("\n"))
+    nil
+  end
+  
+  private
+
+  # Enqueue polling job for order status tracking
+  # Only poll orders that are open/partially_filled and have order_id
+  def enqueue_poll_if_needed
+    return unless open? || partially_filled?
+    return unless order_id.present?
+    return unless copybot_watcher.present? # Need account to poll
+
+    begin
+      SimpleTradeOrderPollJob.perform_later(id)
+    rescue => e
+      Rails.logger.error("Failed to enqueue SimpleTradeOrderPollJob for SimpleTrade #{id}: #{e.message}")
+      Rails.logger.error("This usually means the delayed_jobs table doesn't exist. Run: rails db:migrate")
+    end
+  end
+
+  # Validation: order_id requires copybot_watcher for API polling
+  def order_id_requires_watcher
+    if order_id.present? && copybot_watcher.nil?
+      errors.add(:order_id, "requires a copybot_watcher to enable polling")
+    end
+  end
+
+  # Apply buy slippage (same logic as CopybotWatcherProcessor)
+  def self.apply_buy_slippage(source_price, slippage_cents)
+    return source_price unless slippage_cents.is_a?(Integer)
+    (source_price.to_f + (slippage_cents.to_i / 100.0)).clamp(0.01, 0.99)
+  end
+  
+  # Apply sell slippage (same logic as CopybotWatcherProcessor)
+  def self.apply_sell_slippage(source_price, slippage_cents)
+    return source_price unless slippage_cents.is_a?(Integer)
+    (source_price.to_f - (slippage_cents.to_i / 100.0)).clamp(0.01, 0.99)
+  end
+  
+  # Compute size from watcher settings (same logic as CopybotWatcherProcessor)
+  MINIMUM_SHARES = 5.0
+  
+  def self.compute_size(watcher, source_shares, price, side)
+    computed = case watcher.copy_size_mode
+    when 'percent'
+      pct = watcher.copy_size_value.to_f / 100.0
+      (source_shares.to_f * pct).round(6)
+    when 'fixed_usdc'
+      usdc = watcher.copy_size_value.to_f
+      if side.to_s.upcase == 'BUY'
+        (usdc / price).round(6)
+      else
+        # For SELL, notional = (1 - price) * shares
+        (usdc / (1.0 - price)).round(6)
+      end
+    else
+      nil
+    end
+    
+    return nil if computed.nil? || computed <= 0
+    
+    # For BUY orders: round up to minimum of 5 shares
+    # For SELL orders: skip if below minimum
+    if side.to_s.upcase == 'BUY'
+      if computed < MINIMUM_SHARES
+        Rails.logger.info("SimpleTrade: rounding up computed size from #{computed.round(4)} to #{MINIMUM_SHARES} shares for BUY order")
+        computed = MINIMUM_SHARES
+      end
+    else
+      # SELL orders: skip if below minimum
+      if computed < MINIMUM_SHARES
+        Rails.logger.info("SimpleTrade: skipping SELL trade (computed size #{computed.round(4)} shares is below minimum of #{MINIMUM_SHARES})")
+        return nil
+      end
+    end
+    
+    computed
+  end
+  
+  # Build common attribute hash for create calls
+  def self.build_common_attributes(api_request_log:, trade_data:, market_data:, copybot_watcher:, admin_user:, game_start_time:, neg_risk:, expiration_epoch:, event_slug:)
+    {
+      api_request_log: api_request_log,
+      transaction_hash: trade_data[:transaction_hash],
+      clob_token_id: trade_data[:clob_token_id],
+      condition_id: market_data&.dig("conditionId"),
+      side: trade_data[:side],
+      # Note: amount_usdc is NOT included here - it should be calculated as (size * price)
+      # and set explicitly by callers to represent the intended order value
+      game_start_time: game_start_time,
+      neg_risk: neg_risk,
+      expiration_epoch: expiration_epoch,
+      event_slug: event_slug,
+      user_address: trade_data[:user],
+      proxy_wallet: trade_data[:proxy_wallet],
+      copybot_watcher: copybot_watcher,
+      admin_user: admin_user
+    }
+  end
+
+  def self.fallback_size(trade_data)
+    source = trade_data[:shares] || trade_data[:size]
+    size = source.to_f
+    size.positive? ? size : MINIMUM_SHARES
+  end
+
+  def self.create_skipped_trade(api_request_log:, trade_data:, market_data:, game_start_time:, neg_risk:, expiration_epoch:, event_slug:, copybot_watcher:, admin_user:, reason:, price:, size:)
+    attrs = build_common_attributes(
+      api_request_log: api_request_log,
+      trade_data: trade_data,
+      market_data: market_data,
+      copybot_watcher: copybot_watcher,
+      admin_user: admin_user,
+      game_start_time: game_start_time,
+      neg_risk: neg_risk,
+      expiration_epoch: expiration_epoch,
+      event_slug: event_slug
+    ).merge(
+      price: price,
+      size: size,
+      amount_usdc: (size * price).round(6),
+      status: :skipped,
+      error: reason
+    )
+
+    create!(attrs)
+  end
+
+  # Compute order expiration time based on watcher settings and event timing
+  # Uses same logic as CopybotWatcherProcessor.compute_expiration_epoch
+  def self.compute_expiration_epoch(watcher, game_start_time)
+    # If watcher has expire_minutes_before_event_start and we have game_start_time
+    if watcher.expire_minutes_before_event_start && game_start_time
+      # Calculate expiry based on event start time
+      calculated_expiry = game_start_time - watcher.expire_minutes_before_event_start.minutes
+      
+      # Check if event start time is in the past
+      if calculated_expiry <= Time.current
+        # Event is in the past, use fallback if configured
+        if watcher.fallback_expire_minutes_when_event_past
+          # Ensure at least 2 minutes
+          minutes = [watcher.fallback_expire_minutes_when_event_past.to_i, 2].max
+          Rails.logger.info("SimpleTrade: Event start time is in the past, using fallback expiry of #{minutes} minutes from now")
+          (Time.current + minutes.minutes).to_i
+        else
+          Rails.logger.info("SimpleTrade: Event start time is in the past and no fallback configured, using default 90 seconds (30s effective with 1-min Polymarket buffer)")
+          (Time.current + 90.seconds).to_i
+        end
+      else
+        # Event is in the future, use calculated expiry
+        calculated_expiry.to_i
+      end
+    elsif watcher.fallback_ttl_minutes && game_start_time.nil?
+      # Only use fallback TTL when event time is unknown
+      minutes = [watcher.fallback_ttl_minutes.to_i, 2].max
+      (Time.current + minutes.minutes).to_i
+    else
+      nil
+    end
+  end
+
+  def self.extract_event_slug(market_data, trade_data)
+    market_data["eventSlug"] ||
+    market_data["event_slug"] ||
+    market_data["slug"] ||
+    trade_data[:event_slug] ||
+    trade_data[:slug] ||
+    market_data.dig("events", 0, "slug")
+  end
+
+  def self.extract_game_start_time(market_data, event_slug)
+    candidates = []
+  
+    # Primary: gameStartTime is the most reliable for actual game/event start
+    candidates << market_data["gameStartTime"]
+    
+    # Fallback: endDate (when betting closes, typically same as game start for sports)
+    candidates << market_data["endDate"]
+  
+    # Additional fallback: check event-specific startTime if available
+    events = Array(market_data["events"])
+    
+    event_source = if event_slug
+      events.find { |evt| evt["slug"] == event_slug }
+    else
+      events.first
+    end
+  
+    if event_source
+      candidates << event_source["startTime"]
+    end
+  
+    candidates.compact.each do |value|
+      begin
+        return Time.parse(value) if value.is_a?(String) && !value.empty?
+        return value if value.is_a?(Time)
+      rescue ArgumentError
+        Rails.logger.warn("SimpleTrade: Failed to parse game start time value #{value.inspect}")
+      end
+    end
+  
+    nil
+  end
+end

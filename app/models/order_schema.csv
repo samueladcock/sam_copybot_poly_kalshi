@@ -1,0 +1,27 @@
+Column,Description,Source/Calculation
+id,Unique record ID,Auto-generated database primary key
+status,Order status,Updated by poll job from Polymarket CLOB API (get_order response)
+side,BUY or SELL,Copied from source trade being watched (from webhook)
+price,Limit price per share,Source trade price + slippage applied from watcher settings
+size,Number of shares ordered,Calculated from watcher's copy_size_mode and copy_size_value settings
+order_id,Polymarket CLOB order ID,Returned from Polymarket API when order is placed (place_bet response)
+filled_size,Number of shares filled,Updated by poll job from Polymarket CLOB API (size_matched field)
+remaining_size,Shares not yet filled,Calculated: size - filled_size
+fill_percent,Percentage of order filled,Calculated: (filled_size / size) * 100
+intended_value,USD value order tried to transact,Calculated: size * price
+filled_value,USD value actually transacted,Calculated: filled_size * price
+transaction_hash,Source trade's blockchain tx hash,From Alchemy webhook payload (the trade being copied)
+event_slug,Polymarket event identifier,Extracted from Polymarket market data API
+clob_token_id,Token ID for the outcome,From source trade (identifies which outcome: Yes/No)
+user_address,Source trader's wallet address,From Alchemy webhook payload (wallet being copied)
+proxy_wallet,Source trader's proxy wallet,From Alchemy webhook payload
+neg_risk,Negative risk market flag,From Polymarket market data API (negRisk field)
+game_start_time,Event start time,From Polymarket market data API (gameStartTime field)
+expiration_epoch,Order expiration time (UTC),Calculated from watcher's expiration settings then converted to UTC for display
+placed_at,When order was placed,Set when Polymarket API confirms order placement
+error,Error message if any,Set by poll job when order fails or expires
+last_checked_at,Last poll timestamp,Updated each time poll job checks order status
+copybot_watcher_id,Watcher config ID,References the CopybotWatcher that triggered this trade
+admin_user_id,Owner user ID,The admin user who owns the watcher
+created_at,Record creation time,Auto-set when SimpleTrade record is created
+updated_at,Last update time,Auto-updated when record changes

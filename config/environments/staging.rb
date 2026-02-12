@@ -23,7 +23,8 @@ Rails.application.configure do
   config.public_file_server.enabled = true
 
   # Compress JavaScripts and CSS.
-  # config.assets.css_compressor = :sass
+  # Disabled to prevent Sass from processing already-compiled Tailwind CSS
+  config.assets.css_compressor = nil
 
   # Do not fallback to assets pipeline if a precompiled asset is missed.
   config.assets.compile = true 
@@ -55,7 +56,7 @@ Rails.application.configure do
   config.cache_store = :file_store, "/tmp/cache"
 
   # Use a real queuing backend for Active Job (and separate queues per environment)
-  # config.active_job.queue_adapter     = :resque
+  config.active_job.queue_adapter = :delayed
   # config.active_job.queue_name_prefix = "my-app#{Rails.env}"
 
   config.action_mailer.perform_caching = false

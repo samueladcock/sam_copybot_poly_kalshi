@@ -2,7 +2,10 @@ class PolymarketAccountCreator
   CHAIN_ID = 137 # Polygon mainnet
   CLOB_URL = 'https://clob.polymarket.com'
   
-  def self.create(admin_user:, name:, username:, funder_address:, signer_address:)
+  # Create a Polymarket account with API credentials
+  # 
+  # @param signature_type [Integer] 1=Magic/email (default), 2=Browser wallet, 0=EOA (legacy)
+  def self.create(admin_user:, name:, username:, funder_address:, signer_address:, signature_type: PolymarketAccount::SIGNATURE_TYPE_MAGIC)
     # Authenticate with Polymarket to get API credentials
     signer_key = ::Eth::Key.new
     api_creds = create_api_key(signer_key)
@@ -21,6 +24,7 @@ class PolymarketAccountCreator
       api_key: api_creds['apiKey'],
       api_secret: api_creds['secret'],
       api_passphrase: api_creds['passphrase'],
+      signature_type: signature_type,
       status: :pending  # Needs approval
     )
 
@@ -31,18 +35,18 @@ class PolymarketAccountCreator
     raise e
   end
 
-  def self.create_or_derive_api_key(signer_key:)
+  def self.create_or_derive_api_key(funder_key:)
     begin
-      create_api_key(signer_key)
+      create_api_key(funder_key)
     rescue => e
-      derive_api_key(signer_key)
+      derive_api_key(funder_key)
     end
   end
   
   private
 
-  def self.create_api_key(signer_key)
-    headers = get_l1_headers(signer_key)
+  def self.create_api_key(funder_key)
+    headers = get_l1_headers(funder_key)
     # Call the API with headers (not body)
     response = HTTParty.post(
       "#{CLOB_URL}/auth/api-key",
@@ -52,8 +56,8 @@ class PolymarketAccountCreator
     response.parsed_response
   end
 
-  def self.derive_api_key(signer_key)
-    headers = get_l1_headers(signer_key)
+  def self.derive_api_key(funder_key)
+    headers = get_l1_headers(funder_key)
     puts "headers: #{headers}"
     # Call the API with headers (not body)
     response = HTTParty.get(
@@ -65,11 +69,11 @@ class PolymarketAccountCreator
     response.parsed_response
   end
   
-  def self.get_l1_headers(signer_key)
+  def self.get_l1_headers(funder_key)
     # Generate timestamp - Unix timestamp in seconds (matching TypeScript implementation)
     timestamp = Time.now.to_i.to_s
     nonce = 0
-    address = signer_key.address.to_s.downcase
+    address = funder_key.address.to_s.downcase
     
     # Build EIP-712 structured data per Polymarket docs
     domain = {
@@ -87,7 +91,7 @@ class PolymarketAccountCreator
     }
     
     # Sign with EIP-712
-    signature = sign_eip712_auth(signer_key, domain, message)
+    signature = sign_eip712_auth(funder_key, domain, message)
     
     # Ensure signature has 0x prefix
     signature = "0x#{signature}" unless signature.start_with?('0x')
@@ -100,7 +104,7 @@ class PolymarketAccountCreator
     }
   end
   
-  def self.sign_eip712_auth(signer_key, domain, message)
+  def self.sign_eip712_auth(funder_key, domain, message)
     # EIP-712 type definitions per Polymarket docs
     # NOTE: eth.rb gem expects symbol keys!
     typed_data = {
@@ -132,7 +136,7 @@ class PolymarketAccountCreator
     }
     
     # Sign the typed data without chain_id to get standard 65-byte signature
-    sig = signer_key.sign_typed_data(typed_data)
+    sig = funder_key.sign_typed_data(typed_data)
     
     # Debug the signature
     Rails.logger.info("Generated signature: #{sig}")

@@ -23,7 +23,8 @@ Rails.application.configure do
   config.public_file_server.enabled = ENV['RAILS_SERVE_STATIC_FILES'].present?
 
   # Compress CSS using a preprocessor.
-  # config.assets.css_compressor = :sass
+  # Disabled to prevent Sass from processing already-compiled Tailwind CSS
+  config.assets.css_compressor = nil
 
   # Do not fallback to assets pipeline if a precompiled asset is missed.
   config.assets.compile = false
@@ -49,7 +50,7 @@ Rails.application.configure do
   # config.cache_store = :mem_cache_store
 
   # Use a real queuing backend for Active Job (and separate queues per environment).
-  # config.active_job.queue_adapter     = :resque
+  config.active_job.queue_adapter = :delayed
   # config.active_job.queue_name_prefix = "starter_production"
 
   config.action_mailer.perform_caching = false
@@ -103,9 +104,9 @@ Rails.application.configure do
   config.action_mailer.perform_deliveries = true
   
   config.action_mailer.delivery_method = :postmark
-  config.action_mailer.postmark_settings = { :api_token => ENV.fetch('POSTMARK_API_PRODUCTION_KEY') }
-  config.action_mailer.default_url_options = { host: ENV.fetch('BASE_HOST_URL') }
+  # config.action_mailer.postmark_settings = { :api_token => ENV.fetch('POSTMARK_API_PRODUCTION_KEY') }
+  # config.action_mailer.default_url_options = { host: ENV.fetch('BASE_HOST_URL') }
 
-  config.active_storage.service = :r2
+  # config.active_storage.service = :r2
 
 end

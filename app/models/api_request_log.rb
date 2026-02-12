@@ -1,6 +1,8 @@
 class ApiRequestLog < ApplicationRecord
   include AlchemyWebhookMethods
 
+  belongs_to :admin_user, optional: true
+
   POLYMARKET_CTF_CONTRACT = "0x4d97dcd97ec945f40cf65f87097ace5ea0476045".freeze
   POLYMARKET_EXCHANGE = "0x4bfb41d5b3570defd03c39a9a4d8de6bd8b8982e".freeze
   
@@ -11,9 +13,12 @@ class ApiRequestLog < ApplicationRecord
   # Associations
   has_many :polymarket_trades, dependent: :nullify
   has_many :enrichment_logs, dependent: :destroy
+  has_many :simple_trades, dependent: :destroy
 
   # Callbacks
-  after_create :enrich_polymarket_transaction, if: :polymarket_transaction?
+  # after_create :enrich_polymarket_transaction, if: :polymarket_transaction?
+
+  after_create :generate_simple_trade!
 
   # Scopes
   scope :polymarket_transactions, -> {
@@ -37,6 +42,74 @@ class ApiRequestLog < ApplicationRecord
       .where(polymarket_trades: { id: nil })
       .where("enrichment_attempts >= ?", MAX_RETRY_ATTEMPTS)
   }
+
+  def wallet
+    # get webhookId from content
+    webhook_id = content["webhookId"]
+    return nil unless webhook_id
+
+    # get wallet from webhookId
+    wallet = Wallet.find_by(alchemy_webhook_id: webhook_id)
+  end
+
+  def admin_user
+    wallet&.admin_user
+  end
+
+  def generate_simple_trade!
+    unless admin_user
+      destroy!
+      return nil
+    end
+    # Extract trade data from webhook
+    trade_data = extract_trade_data!
+    return nil unless trade_data
+
+    # Extract market data to get game_start_time and neg_risk
+    market_data_array = extract_market_data!
+    return nil unless market_data_array&.any?
+
+    market_data = market_data_array.first
+    return nil unless market_data
+
+    created_count = 0
+    CopybotWatcher.enabled.where(polymarket_account: admin_user.polymarket_accounts).each do |watcher|
+      trade_addr = (trade_data[:proxy_wallet] || trade_data[:user]).to_s.downcase
+      watcher_addr = watcher.source_wallet_address.to_s.downcase
+      next unless watcher_addr == trade_addr
+
+      SimpleTrade.create_from_trade_and_market_data(
+        api_request_log: self,
+        trade_data: trade_data,
+        market_data: market_data,
+        copybot_watcher: watcher,
+        admin_user: admin_user
+      )
+      created_count += 1
+    end
+
+    # No CopybotWatcher handles this trade — delete the log
+    if created_count.zero?
+      destroy!
+    end
+  end
+
+  def extract_trade_data!
+    extract_trade_data = ::Polymarket::Extractor.new(self).extract_trade_data!
+    return nil unless extract_trade_data
+
+    extract_trade_data
+  end
+
+  def extract_market_data!
+    trade_data = extract_trade_data!
+    return nil unless trade_data
+
+    extract_market_data = ::Polymarket::Market.new(debug: true).find_market_by_token_id(trade_data[:clob_token_id])
+    return nil unless extract_market_data
+
+    extract_market_data[:market_data]
+  end
 
   # Instance methods
   def polymarket_transaction?
