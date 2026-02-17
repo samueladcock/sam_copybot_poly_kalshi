@@ -480,7 +480,7 @@ class SimpleTrade < ApplicationRecord
       )
     end
 
-    # Check max position value for BUY trades
+    # Check max position value for BUY trades — resize to fit if needed
     if trade_data[:side].to_s.upcase == 'BUY' && copybot_watcher.max_position_value.present?
       max_position = copybot_watcher.max_position_value.to_f
       if max_position >= 1.0
@@ -488,11 +488,10 @@ class SimpleTrade < ApplicationRecord
         if user_address.present?
           client = PolymarketClient.new
           current_position_value = client.get_market_position_value(user_address, market_data["conditionId"], trade_data[:outcome])
-          trade_notional = (computed_size * computed_price).round(2)
-          total_after_trade = current_position_value + trade_notional
+          remaining_capacity = (max_position - current_position_value).round(2)
 
-          if total_after_trade > max_position
-            reason = "Position value $#{current_position_value.round(2)} + trade notional $#{trade_notional} = $#{total_after_trade.round(2)} exceeds max position value of $#{max_position.round(2)}"
+          if remaining_capacity <= 0
+            reason = "Position value $#{current_position_value.round(2)} already at or above max of $#{max_position.round(2)}"
             Rails.logger.info("SimpleTrade: skipping trade - #{reason}")
             return create_skipped_trade(
               api_request_log: api_request_log,
@@ -509,7 +508,40 @@ class SimpleTrade < ApplicationRecord
               size: computed_size
             )
           end
-          Rails.logger.info("SimpleTrade: max position check passed - current: $#{current_position_value.round(2)}, trade: $#{trade_notional}, max: $#{max_position.round(2)}")
+
+          # Use CLOB-normalized price (2 decimals) so resize matches the actual submitted order
+          normalized_price = computed_price.round(2)
+          trade_notional = (computed_size * normalized_price).round(2)
+          if trade_notional > remaining_capacity
+            # Resize: reduce shares to fit remaining capacity
+            original_size = computed_size
+            computed_size = (remaining_capacity / normalized_price).round(2)
+
+            # Skip if resized below minimum shares
+            if computed_size < MINIMUM_SHARES
+              reason = "Resized from #{original_size.round(2)} to #{computed_size.round(2)} shares to fit max position, but below minimum of #{MINIMUM_SHARES} shares"
+              Rails.logger.info("SimpleTrade: skipping trade - #{reason}")
+              return create_skipped_trade(
+                api_request_log: api_request_log,
+                trade_data: trade_data,
+                market_data: market_data,
+                game_start_time: game_start_time,
+                neg_risk: neg_risk,
+                expiration_epoch: expiration_epoch,
+                event_slug: event_slug,
+                copybot_watcher: copybot_watcher,
+                admin_user: admin_user,
+                reason: reason,
+                price: computed_price,
+                size: computed_size
+              )
+            end
+
+            new_notional = (computed_size * normalized_price).round(2)
+            Rails.logger.info("SimpleTrade: resized trade from #{original_size.round(2)} to #{computed_size.round(2)} shares ($#{trade_notional} -> $#{new_notional}) to fit max position $#{max_position.round(2)} (current: $#{current_position_value.round(2)}, remaining: $#{remaining_capacity})")
+          else
+            Rails.logger.info("SimpleTrade: max position check passed - current: $#{current_position_value.round(2)}, trade: $#{trade_notional}, max: $#{max_position.round(2)}")
+          end
         end
       end
     end

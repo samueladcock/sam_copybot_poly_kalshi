@@ -181,7 +181,7 @@ class CopybotWatcherProcessor
       return
     end
 
-    # Check max position value for BUY trades
+    # Check max position value for BUY trades — resize to fit if needed
     if trade.side.to_s.upcase == 'BUY' && watcher.max_position_value.present?
       max_position = watcher.max_position_value.to_f
       if max_position >= 1.0
@@ -189,16 +189,14 @@ class CopybotWatcherProcessor
         if user_address.present?
           client = PolymarketClient.new
           current_position_value = client.get_market_position_value(user_address, trade.condition_id, trade.outcome)
-          trade_notional = (size * price).round(2)
-          total_after_trade = current_position_value + trade_notional
+          remaining_capacity = (max_position - current_position_value).round(2)
 
-          if total_after_trade > max_position
-            reason = "Position value $#{current_position_value.round(2)} + trade notional $#{trade_notional} = $#{total_after_trade.round(2)} exceeds max position value of $#{max_position.round(2)}"
+          if remaining_capacity <= 0
+            reason = "Position value $#{current_position_value.round(2)} already at or above max of $#{max_position.round(2)}"
             Rails.logger.info("Watcher #{watcher.id}: skipping trade #{trade.id} - #{reason}")
             create_skipped_order(watcher, trade, reason, details: {
               current_position_value: current_position_value.round(2),
-              trade_notional: trade_notional,
-              total_after_trade: total_after_trade.round(2),
+              remaining_capacity: 0,
               max_position_value: max_position.round(2),
               price: price,
               size: size
@@ -206,7 +204,37 @@ class CopybotWatcherProcessor
             return { ok: false, skipped: true, reason: 'exceeds_max_position', error: reason } if dry_run
             return
           end
-          Rails.logger.info("Watcher #{watcher.id}: max position check passed - current: $#{current_position_value.round(2)}, trade: $#{trade_notional}, max: $#{max_position.round(2)}")
+
+          # Use CLOB-normalized price (2 decimals) so resize matches the actual submitted order
+          normalized_price = price.round(2)
+          trade_notional = (size * normalized_price).round(2)
+          if trade_notional > remaining_capacity
+            # Resize: reduce shares to fit remaining capacity
+            original_size = size
+            size = (remaining_capacity / normalized_price).round(2)
+
+            # Skip if resized below minimum shares
+            if size < MINIMUM_SHARES
+              reason = "Resized from #{original_size.round(2)} to #{size.round(2)} shares to fit max position, but below minimum of #{MINIMUM_SHARES} shares"
+              Rails.logger.info("Watcher #{watcher.id}: skipping trade #{trade.id} - #{reason}")
+              create_skipped_order(watcher, trade, reason, details: {
+                current_position_value: current_position_value.round(2),
+                remaining_capacity: remaining_capacity,
+                original_size: original_size.round(2),
+                resized_to: size.round(2),
+                min_shares: MINIMUM_SHARES,
+                max_position_value: max_position.round(2),
+                price: price
+              })
+              return { ok: false, skipped: true, reason: 'exceeds_max_position', error: reason } if dry_run
+              return
+            end
+
+            new_notional = (size * normalized_price).round(2)
+            Rails.logger.info("Watcher #{watcher.id}: resized trade from #{original_size.round(2)} to #{size.round(2)} shares ($#{trade_notional} -> $#{new_notional}) to fit max position $#{max_position.round(2)} (current: $#{current_position_value.round(2)}, remaining: $#{remaining_capacity})")
+          else
+            Rails.logger.info("Watcher #{watcher.id}: max position check passed - current: $#{current_position_value.round(2)}, trade: $#{trade_notional}, max: $#{max_position.round(2)}")
+          end
         end
       end
     end
