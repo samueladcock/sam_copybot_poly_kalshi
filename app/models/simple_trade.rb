@@ -343,10 +343,34 @@ class SimpleTrade < ApplicationRecord
         )
       end
 
+      # Skip if event start time is too far in the future
+      if copybot_watcher.max_days_until_event_start.present? && minutes_until_start > 0
+        max_minutes = copybot_watcher.max_days_until_event_start * 24 * 60
+        if minutes_until_start > max_minutes
+          days_until = (minutes_until_start / (24 * 60.0)).round(1)
+          reason = "Event starts in #{days_until} days, exceeds maximum of #{copybot_watcher.max_days_until_event_start} days"
+          Rails.logger.info("SimpleTrade: skipping trade - #{reason}")
+          return create_skipped_trade(
+            api_request_log: api_request_log,
+            trade_data: trade_data,
+            market_data: market_data,
+            game_start_time: game_start_time,
+            neg_risk: neg_risk,
+            expiration_epoch: expiration_epoch,
+            event_slug: event_slug,
+            copybot_watcher: copybot_watcher,
+            admin_user: admin_user,
+            reason: reason,
+            price: trade_data[:price].to_f,
+            size: fallback_size(trade_data)
+          )
+        end
+      end
+
       if copybot_watcher.skip_if_event_starts_within_minutes.present?
         threshold = copybot_watcher.skip_if_event_starts_within_minutes
         should_skip = false
-        
+
         if threshold >= 0
           # Positive threshold: skip if too close or already started
           if minutes_until_start <= threshold
@@ -364,7 +388,7 @@ class SimpleTrade < ApplicationRecord
             reason = "Event started #{minutes_until_start.abs} minutes ago, exceeds tolerance of #{threshold.abs} minutes"
           end
         end
-        
+
         if should_skip
           Rails.logger.info("SimpleTrade: skipping trade - #{reason}")
           return create_skipped_trade(
@@ -382,6 +406,26 @@ class SimpleTrade < ApplicationRecord
             size: fallback_size(trade_data)
           )
         end
+      end
+    else
+      # Event start time is unknown
+      if copybot_watcher.skip_if_event_start_time_unknown?
+        reason = "Event start time is unknown"
+        Rails.logger.info("SimpleTrade: skipping trade - #{reason}")
+        return create_skipped_trade(
+          api_request_log: api_request_log,
+          trade_data: trade_data,
+          market_data: market_data,
+          game_start_time: game_start_time,
+          neg_risk: neg_risk,
+          expiration_epoch: expiration_epoch,
+          event_slug: event_slug,
+          copybot_watcher: copybot_watcher,
+          admin_user: admin_user,
+          reason: reason,
+          price: trade_data[:price].to_f,
+          size: fallback_size(trade_data)
+        )
       end
     end
     
@@ -653,7 +697,9 @@ class SimpleTrade < ApplicationRecord
       minutes = [watcher.fallback_ttl_minutes.to_i, 2].max
       (Time.current + minutes.minutes).to_i
     else
-      nil
+      # Default: 90 seconds expiration (30s effective with 1-min Polymarket buffer). Never GTC.
+      Rails.logger.info("SimpleTrade: No expiration settings matched, using default 90 seconds")
+      (Time.current + 90.seconds).to_i
     end
   end
 

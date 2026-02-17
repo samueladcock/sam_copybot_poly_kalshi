@@ -11,6 +11,8 @@ ActiveAdmin.register CopybotWatcher do
                 :max_slippage_cents_sell,
                 :skip_if_event_live,
                 :skip_if_event_upcoming,
+                :skip_if_event_start_time_unknown,
+                :max_days_until_event_start,
                 :expire_minutes_before_event_start,
                 :fallback_expire_minutes_when_event_past,
                 :fallback_ttl_minutes,
@@ -31,6 +33,8 @@ ActiveAdmin.register CopybotWatcher do
     column :max_slippage_cents_sell
     column :skip_if_event_live
     column :skip_if_event_upcoming
+    column :skip_if_event_start_time_unknown
+    column :max_days_until_event_start
     column :fallback_expire_minutes_when_event_past
     column :fallback_ttl_minutes
     # toggle_bool_column :enabled
@@ -69,6 +73,8 @@ ActiveAdmin.register CopybotWatcher do
       f.input :max_slippage_cents_sell, hint: "-cents allowed under source sell price"
       f.input :skip_if_event_live, as: :boolean, hint: "Skip trades if the event has already started (only place pre-event)."
       f.input :skip_if_event_upcoming, as: :boolean, hint: "Skip trades if the event has not started yet (only place when live)."
+      f.input :skip_if_event_start_time_unknown, as: :boolean, hint: "Skip trades if the event start time is unknown."
+      f.input :max_days_until_event_start, hint: "If the start time exceeds this many days from now, the order will be skipped. Leave blank for no limit."
       f.input :fallback_expire_minutes_when_event_past, hint: "Minutes to expire when event is in the past. Leave blank for default 30s effective expiration (90s with Polymarket's 1-min security buffer)."
       f.input :fallback_ttl_minutes, hint: "Minutes TTL when event time unknown. Leave blank for no expiration (GTC order)."
       f.input :max_position_value, hint: "Max total position value in USD for BUY trades. Leave blank for unlimited. Minimum $1."
@@ -89,6 +95,8 @@ ActiveAdmin.register CopybotWatcher do
       row :max_slippage_cents_sell
       row :skip_if_event_live
       row :skip_if_event_upcoming
+      row :skip_if_event_start_time_unknown
+      row :max_days_until_event_start
       row :fallback_expire_minutes_when_event_past
       row :fallback_ttl_minutes
       row :max_position_value

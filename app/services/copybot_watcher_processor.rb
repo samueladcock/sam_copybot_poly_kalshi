@@ -83,6 +83,24 @@ class CopybotWatcherProcessor
         return
       end
 
+      # Skip if event start time is too far in the future
+      if watcher.max_days_until_event_start.present? && minutes_until_start > 0
+        max_minutes = watcher.max_days_until_event_start * 24 * 60
+        if minutes_until_start > max_minutes
+          days_until = (minutes_until_start / (24 * 60.0)).round(1)
+          reason = "Event starts in #{days_until} days, exceeds maximum of #{watcher.max_days_until_event_start} days"
+          Rails.logger.info("Watcher #{watcher.id}: skipping trade #{trade.id} - #{reason}")
+          create_skipped_order(watcher, trade, reason, details: {
+            minutes_until_start: minutes_until_start,
+            days_until_start: days_until,
+            max_days_until_event_start: watcher.max_days_until_event_start,
+            event_start_time: trade.event_start_time.iso8601
+          })
+          return { ok: false, skipped: true, reason: 'event_too_far', days_until_start: days_until } if dry_run
+          return
+        end
+      end
+
       # Backward-compatible: threshold-based skipping
       # Positive threshold: skip if event starts within X minutes OR already started
       # Negative threshold: skip only if event already started MORE than X minutes ago
@@ -90,7 +108,7 @@ class CopybotWatcherProcessor
         threshold = watcher.skip_if_event_starts_within_minutes
         should_skip = false
         reason = nil
-        
+
         if threshold >= 0
           # Positive threshold: skip if too close or already started
           if minutes_until_start <= threshold
@@ -109,17 +127,26 @@ class CopybotWatcherProcessor
             reason = "Event started #{minutes_until_start.abs} minutes ago, exceeds negative threshold tolerance of #{threshold.abs} minutes after start"
           end
         end
-        
+
         if should_skip
           Rails.logger.info("Watcher #{watcher.id}: skipping trade #{trade.id} - #{reason}")
-          create_skipped_order(watcher, trade, reason, details: { 
-            minutes_until_start: minutes_until_start, 
+          create_skipped_order(watcher, trade, reason, details: {
+            minutes_until_start: minutes_until_start,
             threshold: threshold,
             event_start_time: trade.event_start_time.iso8601
           })
           return { ok: false, skipped: true, reason: 'event_timing', minutes_until_start: minutes_until_start } if dry_run
           return
         end
+      end
+    else
+      # Event start time is unknown
+      if watcher.skip_if_event_start_time_unknown?
+        reason = "Event start time is unknown"
+        Rails.logger.info("Watcher #{watcher.id}: skipping trade #{trade.id} - #{reason}")
+        create_skipped_order(watcher, trade, reason, details: { filter: 'skip_if_event_start_time_unknown' })
+        return { ok: false, skipped: true, reason: 'event_start_time_unknown' } if dry_run
+        return
       end
     end
 
@@ -351,12 +378,14 @@ class CopybotWatcherProcessor
         # Event is in the future, use calculated expiry
         calculated_expiry.to_i
       end
-    elsif watcher.fallback_ttl_minutes && game_start_time.nil?
+    elsif watcher.fallback_ttl_minutes && trade.event_start_time.nil?
       # Only use fallback TTL when event time is unknown
       minutes = [watcher.fallback_ttl_minutes.to_i, 2].max
       (Time.current + minutes.minutes).to_i
     else
-      nil
+      # Default: 90 seconds expiration (30s effective with 1-min Polymarket buffer). Never GTC.
+      Rails.logger.info("Watcher #{watcher.id}: No expiration settings matched, using default 90 seconds")
+      (Time.current + 90.seconds).to_i
     end
   end
 

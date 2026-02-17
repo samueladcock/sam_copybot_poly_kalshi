@@ -23,6 +23,7 @@ class CopybotWatcher < ApplicationRecord
 
   validate :validate_copy_size_bounds
   validate :validate_non_negative_integers
+  validate :validate_max_days_until_event_start
 
   scope :enabled, -> { where(enabled: true) }
 
@@ -53,6 +54,12 @@ class CopybotWatcher < ApplicationRecord
     if val.present? && !val.is_a?(Integer)
       errors.add(:skip_if_event_starts_within_minutes, 'must be an integer')
     end
+  end
+
+  def validate_max_days_until_event_start
+    val = self.max_days_until_event_start
+    return if val.nil?
+    errors.add(:max_days_until_event_start, 'must be a positive integer') unless val.is_a?(Integer) && val > 0
   end
 end
 

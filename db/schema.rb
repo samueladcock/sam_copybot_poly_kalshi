@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.1].define(version: 2026_02_12_122209) do
+ActiveRecord::Schema[7.1].define(version: 2026_02_17_134221) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "plpgsql"
 
@@ -116,6 +116,7 @@ ActiveRecord::Schema[7.1].define(version: 2026_02_12_122209) do
     t.boolean "skip_if_event_upcoming", default: false, null: false
     t.decimal "max_position_value", precision: 10, scale: 2
     t.integer "max_days_until_event_start"
+    t.boolean "skip_if_event_start_time_unknown", default: false, null: false
     t.index ["polymarket_account_id"], name: "index_copybot_watchers_on_polymarket_account_id"
     t.index ["source_wallet_address"], name: "index_copybot_watchers_on_source_wallet_address"
   end
