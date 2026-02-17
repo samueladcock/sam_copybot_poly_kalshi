@@ -252,8 +252,7 @@ Orders can have these statuses:
 - **OPEN**: Order is active and waiting to be filled
 - **PARTIALLY_FILLED**: Order has been partially filled
 - **FILLED**: Order has been completely filled
-- **CANCELLED**: Order was cancelled
-- **EXPIRED**: Order expired without being filled
+- **EXPIRED**: Order expired or was not filled
 - **FAILED**: Order placement failed
 
 ### Viewing Orders
@@ -334,8 +333,7 @@ Orders are also automatically polled periodically, but you can manually refresh 
 - **OPEN**: Waiting to be filled
 - **PARTIALLY_FILLED**: Some shares filled, rest still open
 - **FILLED**: Completely filled
-- **CANCELLED**: Manually cancelled
-- **EXPIRED**: Expired without being filled
+- **EXPIRED**: Expired or not filled
 - **FAILED**: Order placement failed
 
 ### Tips for Success

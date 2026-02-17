@@ -18,7 +18,7 @@ class SimpleTradeOrderPollJob < ApplicationJob
 
     resp = client.get_order(trade.order_id)
 
-    # If direct fetch failed, check if order was filled or cancelled
+    # If direct fetch failed, check if order was filled or expired
     if resp.nil?
       begin
         # Grace period: if order was just created, wait before checking
@@ -115,7 +115,7 @@ class SimpleTradeOrderPollJob < ApplicationJob
               error: nil
             )
           else
-            # Before marking as cancelled, check if the order was actually filled via trades endpoint
+            # Before marking as expired, check if the order was actually filled via trades endpoint
             trades_data = client.get_trades(asset_id: trade.clob_token_id) || []
             matching_trades = trades_data.select do |t|
               t['taker_order_id'] == trade.order_id ||
@@ -136,10 +136,10 @@ class SimpleTradeOrderPollJob < ApplicationJob
                 error: nil
               )
             elsif trade.placed_at && trade.placed_at < 2.minutes.ago && !expiration_time
-              # No fills found, mark as cancelled
+              # No fills found, mark as expired
               filled = trade.filled_size.to_f
               original = trade.size.to_f
-              status = determine_terminal_status(filled, original, expired_by_epoch: false, api_status: :cancelled)
+              status = determine_terminal_status(filled, original, expired_by_epoch: false, api_status: :expired)
               error_msg = 'Not found in open orders or trades'
               error_msg += " (filled: #{filled}/#{original})" if filled > 0
               trade.update!(status: status, last_checked_at: Time.current, error: error_msg)
@@ -172,8 +172,8 @@ class SimpleTradeOrderPollJob < ApplicationJob
       'partial' => :partially_filled,
       'filled' => :filled,
       'matched' => :filled,
-      'cancelled' => :cancelled,
-      'canceled' => :cancelled,
+      'cancelled' => :expired,
+      'canceled' => :expired,
       'expired' => :expired
     }
 
@@ -186,13 +186,13 @@ class SimpleTradeOrderPollJob < ApplicationJob
     api_status = status_map[raw_status] || trade.status
 
     # For active orders, use API status directly
-    # For terminal states (cancelled/expired), determine based on fill data
+    # For terminal expired states, determine based on fill data
     status = if raw_status == 'live' && filled > 0 && filled < original_size
       :partially_filled
     elsif raw_status == 'live'
       :open
-    elsif [:cancelled, :expired].include?(api_status)
-      # API says cancelled/expired - determine actual status based on fills and our expiration
+    elsif api_status == :expired
+      # API says expired — determine actual status based on fills and our expiration
       determine_terminal_status(filled, original_size, expired_by_epoch: expired_by_epoch?(trade), api_status: api_status)
     else
       api_status
@@ -200,7 +200,7 @@ class SimpleTradeOrderPollJob < ApplicationJob
 
     # Log if order reached terminal state
     error_field = nil
-    if [:cancelled, :expired, :partially_filled].include?(status) && [:cancelled, :expired].include?(api_status)
+    if [:expired, :partially_filled].include?(status) && api_status == :expired
       error_msg = resp['errorMsg'] || resp['error'] || resp['reason'] || 'No error message provided'
       Rails.logger.warn("SimpleTrade ##{trade.id} order #{status} (API: #{api_status}): #{error_msg}")
       Rails.logger.warn("Order response: #{resp.inspect}")
@@ -222,9 +222,9 @@ class SimpleTradeOrderPollJob < ApplicationJob
 
     # Re-enqueue while order is still active
     # Don't re-enqueue if:
-    # 1. Trade is in a terminal state (filled, cancelled, expired, failed, skipped)
-    # 2. API says order is cancelled/expired (no more fills possible, even if partially_filled)
-    order_still_active = !trade.terminal? && ![:cancelled, :expired].include?(api_status)
+    # 1. Trade is in a terminal state (filled, expired, failed, skipped)
+    # 2. API says order is expired (no more fills possible, even if partially_filled)
+    order_still_active = !trade.terminal? && api_status != :expired
     if order_still_active
       safe_enqueue(15.seconds, trade.id)
     end
@@ -242,7 +242,7 @@ class SimpleTradeOrderPollJob < ApplicationJob
   end
 
   # Determine the correct terminal status based on fill data
-  # Priority: partially_filled > filled > expired > cancelled
+  # Priority: partially_filled > filled > expired
   def determine_terminal_status(filled_size, original_size, expired_by_epoch:, api_status:)
     filled_size = filled_size.to_f
     original_size = original_size.to_f
@@ -254,7 +254,7 @@ class SimpleTradeOrderPollJob < ApplicationJob
     elsif expired_by_epoch
       :expired
     else
-      api_status || :cancelled
+      api_status || :expired
     end
   end
 

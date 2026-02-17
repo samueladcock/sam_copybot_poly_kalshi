@@ -1,3 +1,6 @@
+# DEPRECATED: This model is no longer used. It was part of the old PolymarketTrade
+# enrichment pipeline. Do not add new features, references, or logic here.
+# This file is kept only for existing data and migrations.
 class EnrichmentLog < ApplicationRecord
   # Associations
   belongs_to :admin_user, optional: true

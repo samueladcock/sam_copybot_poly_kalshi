@@ -1,3 +1,6 @@
+# DEPRECATED: This model is no longer used. Trade processing now goes through SimpleTrade
+# and CopybotWatcherProcessor. Do not add new features, references, or logic here.
+# This file is kept only for existing data and migrations.
 class PolymarketTrade < ApplicationRecord
   include ActionView::Helpers::DateHelper
   

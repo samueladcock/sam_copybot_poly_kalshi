@@ -238,13 +238,13 @@ Polls every **15 seconds** via `GET /data/order/{order_id}` on the CLOB API.
    b. Check transaction hashes in last_response -> mark filled
    c. Check open orders list
    d. Check trades endpoint for fill evidence
-   e. If >2 minutes and still nothing -> mark cancelled
+   e. If >2 minutes and still nothing -> mark expired
 
 3. If order found, map status:
    live (no fills)        -> :open
    live (partial fills)   -> :partially_filled
    matched / filled       -> :filled
-   cancelled / canceled   -> :cancelled
+   cancelled / canceled   -> :expired
    expired                -> :expired
 
 4. Update SimpleTrade with filled_size, status, last_response
@@ -259,9 +259,8 @@ Once a SimpleTrade reaches a terminal state, polling stops:
 | Status | Meaning |
 |--------|---------|
 | `:filled` | Order fully executed |
-| `:partially_filled` | Some fills, then cancelled/expired (terminal if API says cancelled/expired) |
-| `:cancelled` | Order cancelled or not found after grace period |
-| `:expired` | Order expired based on `expiration_epoch` |
+| `:partially_filled` | Some fills, then expired (terminal if API says expired) |
+| `:expired` | Order expired or not found after grace period |
 | `:failed` | Order placement failed |
 | `:skipped` | Trade was filtered before placement |
 

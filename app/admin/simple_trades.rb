@@ -39,7 +39,6 @@ ActiveAdmin.register SimpleTrade do
   scope :open
   scope :partially_filled
   scope :filled
-  scope :cancelled
   scope :expired
   scope :failed
   scope :skipped
@@ -75,7 +74,7 @@ ActiveAdmin.register SimpleTrade do
         when 'open' then 'warning'
         when 'partially_filled' then 'orange'
         when 'filled' then 'ok'
-        when 'cancelled', 'expired' then 'default'
+        when 'expired' then 'default'
         when 'failed' then 'error'
         when 'skipped' then 'warning'
         else ''
@@ -264,7 +263,7 @@ ActiveAdmin.register SimpleTrade do
       if resource.sync_order_id_from_api
         redirect_to admin_simple_trade_path(resource), notice: 'Successfully synced order_id and started polling'
       else
-        redirect_to admin_simple_trade_path(resource), alert: 'Could not find matching order in CLOB API. Order may already be filled or cancelled. Try "Debug Matching" to see details.'
+        redirect_to admin_simple_trade_path(resource), alert: 'Could not find matching order in CLOB API. Order may already be filled or expired. Try "Debug Matching" to see details.'
       end
     end
   end

@@ -5,14 +5,14 @@ class SimpleTrade < ApplicationRecord
   belongs_to :admin_user
   
   # Status enum: expanded for full order lifecycle tracking
-  # 0=pending, 1=open (was 'placed'), 2=partially_filled, 3=filled, 4=cancelled, 5=expired, 6=failed, 7=skipped
+  # 0=pending, 1=open (was 'placed'), 2=partially_filled, 3=filled, 5=expired, 6=failed, 7=skipped
+  # Note: 4 was 'cancelled' but has been merged into 'expired' (we don't manually cancel trades)
   enum status: {
     pending: 0,
     open: 1,              # Was 'placed' - semantically same
     partially_filled: 2,  # NEW - order partially executed
     filled: 3,            # NEW - order fully executed
-    cancelled: 4,         # NEW - order cancelled
-    expired: 5,           # NEW - order expired
+    expired: 5,           # Order expired or not found (was also 'cancelled')
     failed: 6,            # Changed from 2 - bet placement failed
     skipped: 7            # Changed from 3 - bet skipped due to filters
   }
@@ -25,7 +25,7 @@ class SimpleTrade < ApplicationRecord
 
   # Check if order is in terminal state (no more polling needed)
   def terminal?
-    filled? || cancelled? || expired? || failed? || skipped?
+    filled? || expired? || failed? || skipped?
   end
 
   # Attempt to sync order_id from CLOB API by matching order attributes
@@ -62,7 +62,7 @@ class SimpleTrade < ApplicationRecord
         when 'live', 'open'
           size_matched > 0 && size_matched < original_size_val ? :partially_filled : :open
         when 'filled', 'matched' then :filled
-        when 'cancelled', 'canceled' then :cancelled
+        when 'cancelled', 'canceled' then :expired
         when 'expired' then :expired
         else self.status # Keep current status if unclear
       end

@@ -1,3 +1,6 @@
+# DEPRECATED: This model is no longer used. All order tracking now goes through SimpleTrade.
+# Do not add new features, references, or logic here. This file is kept only for
+# existing data and migrations. Use SimpleTrade instead.
 class PolymarketOrder < ApplicationRecord
   belongs_to :admin_user, optional: true
   belongs_to :polymarket_account
