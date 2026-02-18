@@ -36,7 +36,7 @@ class AutoRedeemService
     env = {
       'POLYMARKET_PRIVATE_KEY' => pk,
       'POLYMARKET_PROXY_ADDRESS' => proxy_address,
-      'RPC_URL' => 'https://polygon-rpc.com/'
+      'RPC_URL' => 'https://polygon-mainnet.g.alchemy.com/v2/WmL2QdgHyYncDfo6_gyrh'
     }
 
     stdout, stderr, status = run_with_timeout(env)

@@ -38,7 +38,7 @@ class PolymarketClobClient
   USDC_E_TOKEN = '0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174'.freeze
 
   # Polygon RPC endpoint
-  POLYGON_RPC = 'https://polygon-rpc.com/'.freeze
+  POLYGON_RPC = 'https://polygon-mainnet.g.alchemy.com/v2/WmL2QdgHyYncDfo6_gyrh'.freeze
 
   def initialize(account:)
     @account = account
@@ -102,7 +102,7 @@ class PolymarketClobClient
   private
   
   def check_token_balance(token_address)
-    polygon_rpc = 'https://polygon-rpc.com/'
+    polygon_rpc = 'https://polygon-mainnet.g.alchemy.com/v2/WmL2QdgHyYncDfo6_gyrh'
     
     function_selector = '0x70a08231'
     padded_address = @account.funder_address.gsub(/^0x/, '').downcase.rjust(64, '0')
@@ -472,7 +472,7 @@ class PolymarketClobClient
     data = function_selector + owner + spender
     
     response = HTTParty.post(
-      'https://polygon-rpc.com/',
+      'https://polygon-mainnet.g.alchemy.com/v2/WmL2QdgHyYncDfo6_gyrh',
       headers: { 'Content-Type' => 'application/json' },
       body: {
         jsonrpc: '2.0',

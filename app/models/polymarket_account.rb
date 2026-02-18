@@ -128,7 +128,7 @@ class PolymarketAccount < ApplicationRecord
   private
   
   def check_erc20_balance(token_address)
-    polygon_rpc = 'https://polygon-rpc.com/'
+    polygon_rpc = 'https://polygon-mainnet.g.alchemy.com/v2/WmL2QdgHyYncDfo6_gyrh'
     
     # ERC20 balanceOf(address owner) function
     function_selector = '0x70a08231'
@@ -167,7 +167,7 @@ class PolymarketAccount < ApplicationRecord
   end
 
   def check_native_balance(address)
-    polygon_rpc = 'https://polygon-rpc.com/'
+    polygon_rpc = 'https://polygon-mainnet.g.alchemy.com/v2/WmL2QdgHyYncDfo6_gyrh'
 
     response = HTTParty.post(
       polygon_rpc,
