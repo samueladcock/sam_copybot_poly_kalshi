@@ -3,7 +3,6 @@ class SimpleTrade < ApplicationRecord
 
   belongs_to :copybot_watcher, optional: true
   belongs_to :admin_user
-  
   # Status enum: expanded for full order lifecycle tracking
   # 0=pending, 1=open (was 'placed'), 2=partially_filled, 3=filled, 5=expired, 6=failed, 7=skipped
   # Note: 4 was 'cancelled' but has been merged into 'expired' (we don't manually cancel trades)
@@ -20,12 +19,20 @@ class SimpleTrade < ApplicationRecord
   # Validation: order_id requires copybot_watcher for API polling
   validate :order_id_requires_watcher
 
+  attribute :order_type, :string
+  enum order_type: { limit: 'limit', market: 'market' }, _prefix: :order_type
+
   after_create :place_bet!, if: :pending?
   after_create_commit :enqueue_poll_if_needed
 
   # Check if order is in terminal state (no more polling needed)
   def terminal?
     filled? || expired? || failed? || skipped?
+  end
+
+  # Market order execution mode
+  def market_order_execution?
+    order_type == 'market'
   end
 
   # Attempt to sync order_id from CLOB API by matching order attributes
@@ -238,14 +245,18 @@ class SimpleTrade < ApplicationRecord
     Rails.logger.info("Placing bet for SimpleTrade ##{id}")
 
     begin
-      response = client.place_bet_simple(
+      # Market order trades pass order_type: 'FAK' (Polymarket API value) and no expiration
+      place_args = {
         token_id: clob_token_id,
         side: side,
         price: price,
         size: size,
         neg_risk: neg_risk,
-        expiration_epoch: expiration_epoch
-      )
+        expiration_epoch: market_order_execution? ? nil : expiration_epoch,
+        order_type: market_order_execution? ? 'FAK' : nil
+      }
+
+      response = client.place_bet_simple(**place_args)
 
       # Extract order_id from response
       order_id_value = response['orderID'] || response['orderId']
@@ -272,6 +283,7 @@ class SimpleTrade < ApplicationRecord
       )
 
       Rails.logger.info("✓ Successfully placed bet for SimpleTrade ##{id} - Order ID: #{order_id_value}, Status: #{initial_status}")
+
       response
     rescue => e
       # Update SimpleTrade with failure
@@ -289,11 +301,11 @@ class SimpleTrade < ApplicationRecord
   # Applies watcher settings: slippage, size computation, filtering
   def self.create_from_trade_and_market_data(api_request_log:, trade_data:, market_data:, copybot_watcher:, admin_user:)
     return nil unless trade_data && market_data
-    
+
     return nil unless copybot_watcher
 
     Rails.logger.info("Creating SimpleTrade for tx: #{trade_data[:transaction_hash]}")
-    
+
     event_slug = extract_event_slug(market_data, trade_data)
     game_start_time = extract_game_start_time(market_data, event_slug)
     neg_risk = market_data["negRisk"] || false
@@ -428,15 +440,20 @@ class SimpleTrade < ApplicationRecord
         )
       end
     end
-    
-    # Compute target price with slippage (same logic as CopybotWatcherProcessor)
+
+    # Compute target price with slippage (only for taker/market trades)
     source_price = trade_data[:price].to_f
-    computed_price = if trade_data[:side].to_s.upcase == 'BUY'
+    source_maker_or_taker = trade_data[:maker_or_taker]
+    is_taker = source_maker_or_taker.nil? || source_maker_or_taker.to_s.upcase == 'TAKER'
+    computed_price = if !is_taker
+      Rails.logger.info("SimpleTrade: skipping slippage for MAKER trade (using source price #{source_price})")
+      source_price
+    elsif trade_data[:side].to_s.upcase == 'BUY'
       apply_buy_slippage(source_price, copybot_watcher.max_slippage_cents_buy)
     else
       apply_sell_slippage(source_price, copybot_watcher.max_slippage_cents_sell)
     end
-    
+
     # Validate computed price
     unless computed_price && computed_price > 0 && computed_price < 1
       reason = "Invalid computed price after slippage: #{computed_price.inspect}"
@@ -546,7 +563,18 @@ class SimpleTrade < ApplicationRecord
       end
     end
 
-    # Calculate expiration_epoch using watcher's expiration settings
+    # Determine order type: taker trades (or unknown) use market/FAK, maker trades use limit
+    is_market_order = is_taker
+
+    market_order_attrs = if is_market_order
+      {
+        order_type: :market,
+        expiration_epoch: nil  # Market orders are immediate (FAK), no expiration on signed order
+      }
+    else
+      { order_type: :limit }
+    end
+
     # Create SimpleTrade record with computed values
     simple_trade = create!(
       build_common_attributes(
@@ -564,17 +592,18 @@ class SimpleTrade < ApplicationRecord
         size: computed_size,
         amount_usdc: (computed_size * computed_price).round(6),
         status: :pending
-      )
+      ).merge(market_order_attrs)
     )
 
-    Rails.logger.info("✓ Created SimpleTrade ##{simple_trade.id} - #{trade_data[:side]} #{computed_size} shares at $#{computed_price} ($#{(computed_size * computed_price).round(2)}) (source: #{source_shares} @ $#{source_price})")
+    execution_type = is_market_order ? 'MARKET' : 'LIMIT'
+    Rails.logger.info("✓ Created SimpleTrade ##{simple_trade.id} [#{execution_type}] - #{trade_data[:side]} #{computed_size} shares at $#{computed_price} ($#{(computed_size * computed_price).round(2)}) (source: #{source_shares} @ $#{source_price})")
     simple_trade
   rescue => e
     Rails.logger.error("Failed to create SimpleTrade: #{e.message}")
     Rails.logger.error(e.backtrace.first(5).join("\n"))
     nil
   end
-  
+
   private
 
   # Enqueue polling job for order status tracking
@@ -604,16 +633,16 @@ class SimpleTrade < ApplicationRecord
     return source_price unless slippage_cents.is_a?(Integer)
     (source_price.to_f + (slippage_cents.to_i / 100.0)).clamp(0.01, 0.99)
   end
-  
+
   # Apply sell slippage (same logic as CopybotWatcherProcessor)
   def self.apply_sell_slippage(source_price, slippage_cents)
     return source_price unless slippage_cents.is_a?(Integer)
     (source_price.to_f - (slippage_cents.to_i / 100.0)).clamp(0.01, 0.99)
   end
-  
+
   # Compute size from watcher settings (same logic as CopybotWatcherProcessor)
-  MINIMUM_SHARES = 5.0
-  
+  MINIMUM_SHARES = 1.0
+
   def self.compute_size(watcher, source_shares, price, side)
     computed = case watcher.copy_size_mode
     when 'percent'
@@ -630,9 +659,9 @@ class SimpleTrade < ApplicationRecord
     else
       nil
     end
-    
+
     return nil if computed.nil? || computed <= 0
-    
+
     # For BUY orders: round up to minimum of 5 shares
     # For SELL orders: skip if below minimum
     if side.to_s.upcase == 'BUY'
@@ -647,10 +676,10 @@ class SimpleTrade < ApplicationRecord
         return nil
       end
     end
-    
+
     computed
   end
-  
+
   # Build common attribute hash for create calls
   def self.build_common_attributes(api_request_log:, trade_data:, market_data:, copybot_watcher:, admin_user:, game_start_time:, neg_risk:, expiration_epoch:, event_slug:)
     {
@@ -707,7 +736,7 @@ class SimpleTrade < ApplicationRecord
     if watcher.expire_minutes_before_event_start && game_start_time
       # Calculate expiry based on event start time
       calculated_expiry = game_start_time - watcher.expire_minutes_before_event_start.minutes
-      
+
       # Check if event start time is in the past
       if calculated_expiry <= Time.current
         # Event is in the past, use fallback if configured
@@ -746,26 +775,26 @@ class SimpleTrade < ApplicationRecord
 
   def self.extract_game_start_time(market_data, event_slug)
     candidates = []
-  
+
     # Primary: gameStartTime is the most reliable for actual game/event start
     candidates << market_data["gameStartTime"]
-    
+
     # Fallback: endDate (when betting closes, typically same as game start for sports)
     candidates << market_data["endDate"]
-  
+
     # Additional fallback: check event-specific startTime if available
     events = Array(market_data["events"])
-    
+
     event_source = if event_slug
       events.find { |evt| evt["slug"] == event_slug }
     else
       events.first
     end
-  
+
     if event_source
       candidates << event_source["startTime"]
     end
-  
+
     candidates.compact.each do |value|
       begin
         return Time.parse(value) if value.is_a?(String) && !value.empty?
@@ -774,7 +803,7 @@ class SimpleTrade < ApplicationRecord
         Rails.logger.warn("SimpleTrade: Failed to parse game start time value #{value.inspect}")
       end
     end
-  
+
     nil
   end
 end

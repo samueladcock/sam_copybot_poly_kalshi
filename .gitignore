@@ -29,7 +29,7 @@
 /config/master.key
 /config/application.yml
 
-# Node modules 
+# Node modules
 /node_modules
 /py-clob-client
 /autoclaim/node_modules
@@ -47,10 +47,12 @@ db/development.sqlite3
 
 /base-styles
 
-*.pid 
+*.pid
 *.pid.lock
 
 .pgsync.yml
 
 /app/assets/builds/*
 !/app/assets/builds/.keep
+
+vendor/bundle

@@ -121,6 +121,51 @@ class PolymarketClient
     positions.select { |p| (p["cashPnl"] || 0).to_f > min_pnl }
   end
 
+  # Determine if a trade is a taker (market) or maker (limit) trade
+  # by checking the Data API /trades endpoint with takersOnly=true.
+  #
+  # Returns 'TAKER', 'MAKER', or nil (API error / not indexed yet)
+  def determine_trade_type(user_address, transaction_hash)
+    return nil unless user_address.present? && transaction_hash.present?
+
+    normalized_hash = transaction_hash.to_s.downcase
+
+    # Check taker-only trades first
+    taker_response = self.class.get(
+      "https://data-api.polymarket.com/trades",
+      query: { user: user_address, takersOnly: true, limit: 100, sortBy: "TIMESTAMP", sortDirection: "DESC" }
+    )
+
+    if taker_response.success?
+      taker_trades = parse_response(taker_response)
+      if taker_trades.any? { |t| (t["transactionHash"] || t["transaction_hash"]).to_s.downcase == normalized_hash }
+        log_debug("Trade #{transaction_hash} is TAKER (found in taker-only trades)")
+        return 'TAKER'
+      end
+    end
+
+    # Not in taker trades — check all trades to distinguish MAKER from "not indexed yet"
+    all_response = self.class.get(
+      "https://data-api.polymarket.com/trades",
+      query: { user: user_address, limit: 100, sortBy: "TIMESTAMP", sortDirection: "DESC" }
+    )
+
+    if all_response.success?
+      all_trades = parse_response(all_response)
+      if all_trades.any? { |t| (t["transactionHash"] || t["transaction_hash"]).to_s.downcase == normalized_hash }
+        log_debug("Trade #{transaction_hash} is MAKER (found in all trades but not taker-only)")
+        return 'MAKER'
+      end
+    end
+
+    # Trade not found in either query — not indexed yet
+    log_debug("Trade #{transaction_hash} not found in Data API (may not be indexed yet)")
+    nil
+  rescue => e
+    Rails.logger.error("PolymarketClient: Error determining trade type for #{transaction_hash}: #{e.message}")
+    nil
+  end
+
   # Direct lookup by token_id/condition_id using Gamma API
   def market_by_condition_id(condition_id)
     return nil unless condition_id

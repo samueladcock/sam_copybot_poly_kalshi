@@ -44,6 +44,7 @@ ActiveAdmin.register SimpleTrade do
   scope :skipped
 
   filter :status, as: :select, collection: SimpleTrade.statuses
+  filter :order_type, as: :select, collection: SimpleTrade.order_types
   filter :side, as: :select, collection: ['BUY', 'SELL']
   filter :copybot_watcher,
          as: :select,
@@ -78,6 +79,13 @@ ActiveAdmin.register SimpleTrade do
         when 'failed' then 'error'
         when 'skipped' then 'warning'
         else ''
+      end
+    end
+    column :order_type do |trade|
+      if trade.order_type.present?
+        trade.order_type == 'market' ? status_tag('MARKET', class: 'warning') : status_tag('LIMIT', class: 'ok')
+      else
+        '-'
       end
     end
     column :side do |trade|
@@ -181,6 +189,13 @@ ActiveAdmin.register SimpleTrade do
       end
       row :size
       row :order_id
+      row :order_type do |trade|
+        if trade.order_type.present?
+          trade.order_type == 'market' ? status_tag('MARKET', class: 'warning') : status_tag('LIMIT', class: 'ok')
+        else
+          '-'
+        end
+      end
       row :filled_size do |trade|
         number_with_precision(trade.filled_size, precision: 6) if trade.filled_size
       end

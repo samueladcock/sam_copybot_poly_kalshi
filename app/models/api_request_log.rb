@@ -65,6 +65,19 @@ class ApiRequestLog < ApplicationRecord
     trade_data = extract_trade_data!
     return nil unless trade_data
 
+    # Determine maker/taker using Polymarket Data API
+    # This must happen before the watcher loop so trade_type_filter can be applied
+    source_address = (trade_data[:proxy_wallet] || trade_data[:user]).to_s.downcase
+    begin
+      client = PolymarketClient.new
+      trade_type = client.determine_trade_type(source_address, trade_data[:transaction_hash])
+      trade_data[:maker_or_taker] = trade_type # 'TAKER', 'MAKER', or nil
+      Rails.logger.info("Source trade type for #{trade_data[:transaction_hash]}: #{trade_type || 'unknown (defaults to TAKER)'}")
+    rescue => e
+      Rails.logger.warn("Failed to determine trade type: #{e.message} (defaulting to nil/taker)")
+      trade_data[:maker_or_taker] = nil
+    end
+
     # Extract market data to get game_start_time and neg_risk
     market_data_array = extract_market_data!
     return nil unless market_data_array&.any?
@@ -74,9 +87,27 @@ class ApiRequestLog < ApplicationRecord
 
     created_count = 0
     CopybotWatcher.enabled.where(polymarket_account: admin_user.polymarket_accounts).each do |watcher|
-      trade_addr = (trade_data[:proxy_wallet] || trade_data[:user]).to_s.downcase
+      trade_addr = source_address
       watcher_addr = watcher.source_wallet_address.to_s.downcase
       next unless watcher_addr == trade_addr
+
+      # Deduplication: skip if a SimpleTrade already exists for this tx + watcher
+      if SimpleTrade.exists?(transaction_hash: trade_data[:transaction_hash], copybot_watcher_id: watcher.id)
+        Rails.logger.info("Skipping duplicate: SimpleTrade already exists for tx #{trade_data[:transaction_hash]} + watcher ##{watcher.id}")
+        created_count += 1 # Count as handled so we don't destroy the log
+        next
+      end
+
+      # Apply trade_type_filter: skip trades that don't match the watcher's filter
+      if trade_data[:maker_or_taker].present?
+        if watcher.taker_only? && trade_data[:maker_or_taker] == 'MAKER'
+          Rails.logger.info("Skipping MAKER trade for taker_only watcher ##{watcher.id}")
+          next
+        elsif watcher.maker_only? && trade_data[:maker_or_taker] == 'TAKER'
+          Rails.logger.info("Skipping TAKER trade for maker_only watcher ##{watcher.id}")
+          next
+        end
+      end
 
       SimpleTrade.create_from_trade_and_market_data(
         api_request_log: self,

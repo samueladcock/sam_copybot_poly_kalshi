@@ -233,7 +233,7 @@ class PolymarketClobClient
   
   # Simplified place_bet that doesn't create PolymarketOrder records
   # Returns the API response directly for SimpleTrade to handle
-  def place_bet_simple(token_id:, side:, price:, size:, neg_risk: false, expiration_epoch: nil)
+  def place_bet_simple(token_id:, side:, price:, size:, neg_risk: false, expiration_epoch: nil, order_type: nil)
     # Validate inputs (like Python's validators)
     raise ArgumentError, "side must be BUY or SELL" unless ['BUY', 'SELL'].include?(side.to_s.upcase)
     raise ArgumentError, "price must be between 0.01 and 0.99" unless (0.01..0.99).cover?(price.to_f)
@@ -242,10 +242,12 @@ class PolymarketClobClient
     unless check_allowances(neg_risk: neg_risk)
       raise "Funder has not approved Exchange contract to spend USDC. User must approve first."
     end
-    
+
+    is_market_order = order_type == 'FAK'
+
     # Normalize amounts to exchange precision before validating notional
     normalized_price = price.to_f.round(2)
-    size_tokens, usdc_notional = normalize_for_precision(side: side, price: normalized_price, size: size.to_f)
+    size_tokens, usdc_notional = normalize_for_precision(side: side, price: normalized_price, size: size.to_f, market_order: is_market_order)
 
     # Validate minimum notional ($1) - matches Python's guard (after precision rounding)
     notional = (side.upcase == 'BUY' ? normalized_price : (1.0 - normalized_price)) * size_tokens
@@ -253,37 +255,35 @@ class PolymarketClobClient
       min_size = (1.0 / (side.upcase == 'BUY' ? normalized_price : (1.0 - normalized_price))).ceil
       raise ArgumentError, "Order notional $#{notional.round(2)} is below $1 minimum. Need at least #{min_size} shares at this price."
     end
-    
+
     Rails.logger.info("=== Placing Bet (Simple) ===")
-    Rails.logger.info("Notional value: $#{notional.round(2)}")
+    Rails.logger.info("Notional value: $#{notional.round(2)}, Order type: #{order_type || 'limit'}")
     Rails.logger.info("NegRisk market: #{neg_risk}")
-    
+
     # Double-check notional after precision rounding
-    actual_notional = if side.upcase == 'BUY'
-      usdc_notional
-    else
-      usdc_notional
-    end
-    
-    if actual_notional < 1.0
+    if usdc_notional < 1.0
       min_size_for_notional = if side.upcase == 'BUY'
         (1.0 / normalized_price).ceil
       else
         (1.0 / (1.0 - normalized_price)).ceil
       end
-      raise ArgumentError, "Actual notional $#{actual_notional.round(4)} is below $1 minimum after precision rounding. Need at least #{min_size_for_notional} shares at this price."
+      raise ArgumentError, "Actual notional $#{usdc_notional.round(4)} is below $1 minimum after precision rounding. Need at least #{min_size_for_notional} shares at this price."
     end
-    
+
+    # Market orders (FAK) are immediate — no expiration on the signed order
+    effective_expiration = is_market_order ? nil : expiration_epoch
+
     order = build_order(
       token_id: token_id,
       side: side,
       price: normalized_price,
       size: size_tokens,
-      expiration_epoch: expiration_epoch
+      expiration_epoch: effective_expiration,
+      market_order: is_market_order
     )
-    
+
     signed_order = sign_order_eip712(order, neg_risk: neg_risk)
-    submit_order_simple(signed_order, expiration_epoch: expiration_epoch)
+    submit_order_simple(signed_order, expiration_epoch: effective_expiration, order_type: order_type)
   end
   
   # Copy existing PolymarketTrade
@@ -494,28 +494,31 @@ class PolymarketClobClient
     end
   end  
   
-  def build_order(token_id:, side:, price:, size:, expiration_epoch: nil)
+  def build_order(token_id:, side:, price:, size:, expiration_epoch: nil, market_order: false)
     # Convert token_id to integer
     token_id_int = if token_id.to_s.start_with?('0x')
       token_id.to_s.gsub(/^0x/, '').to_i(16)
     else
       token_id.to_i
     end
-    
+
     normalized_price = price.to_f.round(2)
-    size_tokens, usdc_notional = normalize_for_precision(side: side, price: normalized_price, size: size.to_f)
+    size_tokens, usdc_notional = normalize_for_precision(side: side, price: normalized_price, size: size.to_f, market_order: market_order)
+
+    # Precision per CLOB API:
+    #   FOK/FAK: maker = 2 dp, taker = 4 dp (regardless of side)
+    #   GTC/GTD: more flexible (existing 4dp/2dp works)
+    maker_dp = market_order ? 2 : 4
+    taker_dp = market_order ? 4 : 2
 
     if side.upcase == 'BUY'
-      # BUY: maker=USDC (4 decimals), taker=tokens (2 decimals)
-      # Ensure amounts are properly rounded to required precision:
-      # - 4 decimals = multiply by 10^4, round, then * 100 to get to 10^6 units
-      # - 2 decimals = multiply by 10^2, round, then * 10000 to get to 10^6 units
-      maker_amount = (usdc_notional * 10**4).round * 100
-      taker_amount = (size_tokens * 10**2).round * 10000
+      # BUY: maker=USDC, taker=tokens
+      maker_amount = (usdc_notional * 10**maker_dp).round * 10**(6 - maker_dp)
+      taker_amount = (size_tokens * 10**taker_dp).round * 10**(6 - taker_dp)
     else
-      # SELL: maker=tokens (2 decimals), taker=USDC (4 decimals)
-      maker_amount = (size_tokens * 10**2).round * 10000
-      taker_amount = (usdc_notional * 10**4).round * 100
+      # SELL: maker=tokens, taker=USDC
+      maker_amount = (size_tokens * 10**maker_dp).round * 10**(6 - maker_dp)
+      taker_amount = (usdc_notional * 10**taker_dp).round * 10**(6 - taker_dp)
     end
   
     # maker = funder (proxy wallet where USDC is held)
@@ -556,16 +559,27 @@ class PolymarketClobClient
     }
   end
 
-  # Precision rules per CLOB error messages:
-  # - For SELL: maker (tokens) max 2 decimals, taker (USDC) max 4 decimals
-  # - For BUY:  maker (USDC)  max 4 decimals, taker (tokens) max 2 decimals
+  # Precision rules per CLOB API:
+  #   FOK/FAK (market orders): maker amount = 2 dp, taker amount = 4 dp
+  #   GTC/GTD (limit orders):  more flexible (tick-size based)
+  #
+  # For market orders, precision is keyed on maker/taker role:
+  #   BUY:  maker=USDC(2dp), taker=tokens(4dp)
+  #   SELL: maker=tokens(2dp), taker=USDC(4dp)
+  #
+  # For limit orders, keep existing behavior (works with GTC's lenient rules).
   # Returns [rounded_size_tokens, rounded_usdc_notional]
-  def normalize_for_precision(side:, price:, size:)
-    s = side.to_s.upcase
-    if s == 'BUY'
-      # BUY: taker=tokens (2 dp), maker=USDC (4 dp)
-      size_tokens = size.round(2)
-      usdc_notional = (size_tokens * price).round(4)
+  def normalize_for_precision(side:, price:, size:, market_order: false)
+    if market_order
+      if side.to_s.upcase == 'BUY'
+        # BUY: maker=USDC(2dp), taker=tokens(4dp)
+        size_tokens = size.round(4)
+        usdc_notional = (size_tokens * price).round(2)
+      else
+        # SELL: maker=tokens(2dp), taker=USDC(4dp)
+        size_tokens = size.round(2)
+        usdc_notional = (size_tokens * price).round(4)
+      end
     else
       size_tokens = size.round(2)
       usdc_notional = (size_tokens * price).round(4)
@@ -815,12 +829,14 @@ class PolymarketClobClient
   end
   
   # Simplified submit_order that doesn't create PolymarketOrder records
-  def submit_order_simple(signed_order, expiration_epoch: nil)
+  def submit_order_simple(signed_order, expiration_epoch: nil, order_type: nil)
     creds = get_or_refresh_api_creds
     path = '/order'
-    
-    # Determine order type: GTD (Good Till Date) if expiration is set, otherwise GTC (Good Till Cancel)
-    order_type = if expiration_epoch.is_a?(Integer) && expiration_epoch > 0
+
+    # Use explicit order_type if provided (e.g. 'FAK'), otherwise auto-detect GTC/GTD
+    order_type = if order_type.present?
+      order_type
+    elsif expiration_epoch.is_a?(Integer) && expiration_epoch > 0
       'GTD'
     else
       'GTC'

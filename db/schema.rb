@@ -307,6 +307,7 @@ ActiveRecord::Schema[7.1].define(version: 2026_02_17_134221) do
     t.jsonb "last_response"
     t.datetime "last_checked_at"
     t.string "condition_id"
+    t.string "order_type"
     t.index ["admin_user_id"], name: "index_simple_trades_on_admin_user_id"
     t.index ["api_request_log_id"], name: "index_simple_trades_on_api_request_log_id"
     t.index ["clob_token_id"], name: "index_simple_trades_on_clob_token_id"
@@ -317,6 +318,7 @@ ActiveRecord::Schema[7.1].define(version: 2026_02_17_134221) do
     t.index ["last_checked_at"], name: "index_simple_trades_on_last_checked_at"
     t.index ["order_id"], name: "index_simple_trades_on_order_id"
     t.index ["status"], name: "index_simple_trades_on_status"
+    t.index ["transaction_hash", "copybot_watcher_id"], name: "idx_simple_trades_unique_tx_watcher", unique: true
     t.index ["transaction_hash"], name: "index_simple_trades_on_transaction_hash"
   end
 
