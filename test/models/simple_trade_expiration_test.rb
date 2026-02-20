@@ -8,6 +8,7 @@ class SimpleTradeExpirationTest < ActiveSupport::TestCase
       expire_minutes_before_event_start: nil,
       fallback_expire_minutes_when_event_past: nil,
       fallback_ttl_minutes: nil,
+      use_game_start_as_expiry: false,
     }
 
     OpenStruct.new(defaults.merge(attrs))
@@ -159,6 +160,71 @@ class SimpleTradeExpirationTest < ActiveSupport::TestCase
   end
 
   # =========================================================================
+  # use_game_start_as_expiry tests
+  # =========================================================================
+
+  test "use_game_start_as_expiry uses game start time directly when in the future" do
+    game_start = 3.hours.from_now
+    watcher = build_watcher(use_game_start_as_expiry: true)
+
+    result = SimpleTrade.send(:compute_expiration_epoch, watcher, game_start)
+
+    assert_equal game_start.to_i, result
+  end
+
+  test "use_game_start_as_expiry falls back to default when game_start_time is nil" do
+    watcher = build_watcher(use_game_start_as_expiry: true)
+
+    result = SimpleTrade.send(:compute_expiration_epoch, watcher, nil)
+
+    # Should fall through to default 90s
+    expected_min = (Time.current + 90.seconds).to_i - 2
+    expected_max = (Time.current + 90.seconds).to_i + 2
+    assert_includes (expected_min..expected_max), result
+  end
+
+  test "use_game_start_as_expiry falls back to default when game_start_time is in the past" do
+    game_start = 30.minutes.ago
+    watcher = build_watcher(use_game_start_as_expiry: true)
+
+    result = SimpleTrade.send(:compute_expiration_epoch, watcher, game_start)
+
+    # Should fall through to default 90s (no other settings configured)
+    expected_min = (Time.current + 90.seconds).to_i - 2
+    expected_max = (Time.current + 90.seconds).to_i + 2
+    assert_includes (expected_min..expected_max), result
+  end
+
+  test "use_game_start_as_expiry takes priority over expire_minutes_before_event_start" do
+    game_start = 2.hours.from_now
+    watcher = build_watcher(
+      use_game_start_as_expiry: true,
+      expire_minutes_before_event_start: 10
+    )
+
+    result = SimpleTrade.send(:compute_expiration_epoch, watcher, game_start)
+
+    # Should use game_start_time directly, NOT game_start - 10 minutes
+    assert_equal game_start.to_i, result
+  end
+
+  # Note: max_days_until_event_start skip is handled upstream in create_from_trade_and_market_data,
+  # so trades that are too far out never reach compute_expiration_epoch
+
+  test "use_game_start_as_expiry falls back to fallback_ttl_minutes when game_start is nil" do
+    watcher = build_watcher(
+      use_game_start_as_expiry: true,
+      fallback_ttl_minutes: 15
+    )
+
+    result = SimpleTrade.send(:compute_expiration_epoch, watcher, nil)
+
+    expected_min = (Time.current + 15.minutes).to_i - 2
+    expected_max = (Time.current + 15.minutes).to_i + 2
+    assert_includes (expected_min..expected_max), result
+  end
+
+  # =========================================================================
   # Consistency: both implementations should produce identical results
   # =========================================================================
 
@@ -202,5 +268,18 @@ class SimpleTradeExpirationTest < ActiveSupport::TestCase
     simple_result = SimpleTrade.send(:compute_expiration_epoch, watcher, nil)
 
     assert_in_delta processor_result, simple_result, 1
+  end
+
+  test "processor and simple_trade produce same result for use_game_start_as_expiry" do
+    event_start = 3.hours.from_now
+    watcher = build_watcher(use_game_start_as_expiry: true)
+
+    processor = CopybotWatcherProcessor.new
+    trade = OpenStruct.new(event_start_time: event_start)
+
+    processor_result = processor.send(:compute_expiration_epoch, watcher, trade)
+    simple_result = SimpleTrade.send(:compute_expiration_epoch, watcher, event_start)
+
+    assert_equal processor_result, simple_result
   end
 end

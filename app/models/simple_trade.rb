@@ -703,6 +703,13 @@ class SimpleTrade < ApplicationRecord
   # Compute order expiration time based on watcher settings and event timing
   # Uses same logic as CopybotWatcherProcessor.compute_expiration_epoch
   def self.compute_expiration_epoch(watcher, game_start_time)
+    # If watcher wants to use game start time directly as expiry
+    # Note: max_days_until_event_start skip is already handled upstream before this method is called
+    if watcher.use_game_start_as_expiry && game_start_time && game_start_time > Time.current
+      Rails.logger.info("SimpleTrade: Using game start time as expiry: #{game_start_time.iso8601}")
+      return game_start_time.to_i
+    end
+
     # If watcher has expire_minutes_before_event_start and we have game_start_time
     if watcher.expire_minutes_before_event_start && game_start_time
       # Calculate expiry based on event start time

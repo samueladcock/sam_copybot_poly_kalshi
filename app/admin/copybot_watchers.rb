@@ -14,6 +14,7 @@ ActiveAdmin.register CopybotWatcher do
                 :skip_if_event_start_time_unknown,
                 :max_days_until_event_start,
                 :expire_minutes_before_event_start,
+                :use_game_start_as_expiry,
                 :fallback_expire_minutes_when_event_past,
                 :fallback_ttl_minutes,
                 :max_position_value,
@@ -35,6 +36,7 @@ ActiveAdmin.register CopybotWatcher do
     column :skip_if_event_upcoming
     column :skip_if_event_start_time_unknown
     column :max_days_until_event_start
+    column :use_game_start_as_expiry
     column :fallback_expire_minutes_when_event_past
     column :fallback_ttl_minutes
     # toggle_bool_column :enabled
@@ -75,8 +77,9 @@ ActiveAdmin.register CopybotWatcher do
       f.input :skip_if_event_upcoming, as: :boolean, hint: "Skip trades if the event has not started yet (only place when live)."
       f.input :skip_if_event_start_time_unknown, as: :boolean, hint: "Skip trades if the event start time is unknown."
       f.input :max_days_until_event_start, hint: "If the start time exceeds this many days from now, the order will be skipped. Leave blank for no limit."
+      f.input :use_game_start_as_expiry, as: :boolean, hint: "Use the game start time as the order expiry. Only applies when the trade has a game start time and it's in the future. Falls back to default expiry otherwise."
       f.input :fallback_expire_minutes_when_event_past, hint: "Minutes to expire when event is in the past. Leave blank for default 30s effective expiration (90s with Polymarket's 1-min security buffer)."
-      f.input :fallback_ttl_minutes, hint: "Minutes TTL when event time unknown. Leave blank for no expiration (GTC order)."
+      f.input :fallback_ttl_minutes, hint: "Minutes TTL when event time unknown. Leave blank for default 30s effective expiration."
       f.input :max_position_value, hint: "Max total position value in USD for BUY trades. Leave blank for unlimited. Minimum $1."
       f.input :enabled
     end
@@ -97,6 +100,7 @@ ActiveAdmin.register CopybotWatcher do
       row :skip_if_event_upcoming
       row :skip_if_event_start_time_unknown
       row :max_days_until_event_start
+      row :use_game_start_as_expiry
       row :fallback_expire_minutes_when_event_past
       row :fallback_ttl_minutes
       row :max_position_value
