@@ -115,8 +115,9 @@ ActiveRecord::Schema[7.1].define(version: 2026_02_26_033856) do
     t.boolean "skip_if_event_live", default: false, null: false
     t.boolean "skip_if_event_upcoming", default: false, null: false
     t.decimal "max_position_value", precision: 10, scale: 2
-    t.integer "max_days_until_event_start"
     t.boolean "skip_if_event_start_time_unknown", default: false, null: false
+    t.integer "max_days_until_event_start"
+    t.boolean "use_game_start_as_expiry", default: false, null: false
     t.index ["polymarket_account_id"], name: "index_copybot_watchers_on_polymarket_account_id"
     t.index ["source_wallet_address"], name: "index_copybot_watchers_on_source_wallet_address"
   end

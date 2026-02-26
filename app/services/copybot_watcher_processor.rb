@@ -386,6 +386,14 @@ class CopybotWatcherProcessor
   def compute_expiration_epoch(watcher, trade)
     # Compute order expiration time based on event timing
     # This works independently of skip_if_event_starts_within_minutes (which filters trades before order placement)
+
+    # If watcher wants to use game start time directly as expiry
+    # Note: max_days_until_event_start skip is already handled upstream before this method is called
+    if watcher.use_game_start_as_expiry && trade.event_start_time && trade.event_start_time > Time.current
+      Rails.logger.info("Watcher #{watcher.id}: Using game start time as expiry: #{trade.event_start_time.iso8601}")
+      return trade.event_start_time.to_i
+    end
+
     if watcher.expire_minutes_before_event_start && trade.event_start_time
       # Calculate expiry based on event start time
       calculated_expiry = trade.event_start_time - watcher.expire_minutes_before_event_start.minutes
