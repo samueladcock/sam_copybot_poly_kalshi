@@ -45,6 +45,7 @@ ActiveAdmin.register SimpleTrade do
 
   filter :status, as: :select, collection: SimpleTrade.statuses
   filter :side, as: :select, collection: ['BUY', 'SELL']
+  filter :order_type, as: :select, collection: SimpleTrade.order_types
   filter :copybot_watcher,
          as: :select,
          collection: -> {
@@ -78,6 +79,13 @@ ActiveAdmin.register SimpleTrade do
         when 'failed' then 'error'
         when 'skipped' then 'warning'
         else ''
+      end
+    end
+    column :order_type do |trade|
+      if trade.order_type.present?
+        trade.order_type == 'market' ? status_tag('MARKET', class: 'warning') : status_tag('LIMIT', class: 'ok')
+      else
+        '-'
       end
     end
     column :side do |trade|

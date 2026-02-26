@@ -23,6 +23,11 @@ class SimpleTrade < ApplicationRecord
   attribute :order_type, :string
   enum order_type: { limit: 'limit', market: 'market' }, _prefix: :order_type
 
+  # Convenience: true when this trade should be submitted as FAK (Fill-And-Kill)
+  def market_order_execution?
+    order_type == 'market'
+  end
+
   after_create :place_bet!, if: :pending?
   after_create_commit :enqueue_poll_if_needed
 
@@ -247,7 +252,8 @@ class SimpleTrade < ApplicationRecord
         price: price,
         size: size,
         neg_risk: neg_risk,
-        expiration_epoch: expiration_epoch
+        expiration_epoch: expiration_epoch,
+        order_type: market_order_execution? ? 'FAK' : nil
       )
 
       # Extract order_id from response
@@ -549,7 +555,18 @@ class SimpleTrade < ApplicationRecord
       end
     end
 
-    # Calculate expiration_epoch using watcher's expiration settings
+    # Determine order type from watcher setting
+    resolved_order_type = if copybot_watcher.order_execution_market?
+      'market'
+    else
+      'limit'
+    end
+
+    # Market orders (FAK) have no expiry — they fill immediately then cancel remainder
+    if resolved_order_type == 'market'
+      expiration_epoch = nil
+    end
+
     # Create SimpleTrade record with computed values
     simple_trade = create!(
       build_common_attributes(
@@ -566,6 +583,7 @@ class SimpleTrade < ApplicationRecord
         price: computed_price,
         size: computed_size,
         amount_usdc: (computed_size * computed_price).round(6),
+        order_type: resolved_order_type,
         status: :pending
       )
     )

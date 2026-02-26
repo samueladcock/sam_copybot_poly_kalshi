@@ -233,7 +233,7 @@ class PolymarketClobClient
 
   # Simplified place_bet that doesn't create PolymarketOrder records
   # Returns the API response directly for SimpleTrade to handle
-  def place_bet_simple(token_id:, side:, price:, size:, neg_risk: false, expiration_epoch: nil)
+  def place_bet_simple(token_id:, side:, price:, size:, neg_risk: false, expiration_epoch: nil, order_type: nil)
     # Validate inputs (like Python's validators)
     raise ArgumentError, "side must be BUY or SELL" unless ['BUY', 'SELL'].include?(side.to_s.upcase)
     raise ArgumentError, "price must be between 0.01 and 0.99" unless (0.01..0.99).cover?(price.to_f)
@@ -245,7 +245,7 @@ class PolymarketClobClient
 
     # Normalize amounts to exchange precision before validating notional
     normalized_price = price.to_f.round(2)
-    size_tokens, usdc_notional = normalize_for_precision(side: side, price: normalized_price, size: size.to_f)
+    size_tokens, usdc_notional = normalize_for_precision(side: side, price: normalized_price, size: size.to_f, order_type: order_type)
 
     # Validate minimum notional ($1) - matches Python's guard (after precision rounding)
     notional = (side.upcase == 'BUY' ? normalized_price : (1.0 - normalized_price)) * size_tokens
@@ -255,6 +255,7 @@ class PolymarketClobClient
     end
 
     Rails.logger.info("=== Placing Bet (Simple) ===")
+    Rails.logger.info("Order type: #{order_type || 'GTC (limit)'}")
     Rails.logger.info("Notional value: $#{notional.round(2)}")
     Rails.logger.info("NegRisk market: #{neg_risk}")
 
@@ -279,11 +280,12 @@ class PolymarketClobClient
       side: side,
       price: normalized_price,
       size: size_tokens,
-      expiration_epoch: expiration_epoch
+      expiration_epoch: expiration_epoch,
+      order_type: order_type
     )
 
     signed_order = sign_order_eip712(order, neg_risk: neg_risk)
-    submit_order_simple(signed_order, expiration_epoch: expiration_epoch)
+    submit_order_simple(signed_order, expiration_epoch: expiration_epoch, order_type: order_type)
   end
 
   # Copy existing PolymarketTrade
@@ -494,7 +496,7 @@ class PolymarketClobClient
     end
   end
 
-  def build_order(token_id:, side:, price:, size:, expiration_epoch: nil)
+  def build_order(token_id:, side:, price:, size:, expiration_epoch: nil, order_type: nil)
     # Convert token_id to integer
     token_id_int = if token_id.to_s.start_with?('0x')
       token_id.to_s.gsub(/^0x/, '').to_i(16)
@@ -503,17 +505,24 @@ class PolymarketClobClient
     end
 
     normalized_price = price.to_f.round(2)
-    size_tokens, usdc_notional = normalize_for_precision(side: side, price: normalized_price, size: size.to_f)
+    size_tokens, usdc_notional = normalize_for_precision(side: side, price: normalized_price, size: size.to_f, order_type: order_type)
 
     if side.upcase == 'BUY'
-      # BUY: maker=USDC (4 decimals), taker=tokens (2 decimals)
-      # Ensure amounts are properly rounded to required precision:
-      # - 4 decimals = multiply by 10^4, round, then * 100 to get to 10^6 units
-      # - 2 decimals = multiply by 10^2, round, then * 10000 to get to 10^6 units
-      maker_amount = (usdc_notional * 10**4).round * 100
-      taker_amount = (size_tokens * 10**2).round * 10000
+      if order_type == 'FAK'
+        # Market BUY: maker=USDC (2 decimals), taker=tokens (4 decimals)
+        # - 2 decimals = multiply by 10^2, round, then * 10000 to get to 10^6 units
+        # - 4 decimals = multiply by 10^4, round, then * 100 to get to 10^6 units
+        maker_amount = (usdc_notional * 10**2).round * 10000
+        taker_amount = (size_tokens * 10**4).round * 100
+      else
+        # Limit BUY: maker=USDC (4 decimals), taker=tokens (2 decimals)
+        # - 4 decimals = multiply by 10^4, round, then * 100 to get to 10^6 units
+        # - 2 decimals = multiply by 10^2, round, then * 10000 to get to 10^6 units
+        maker_amount = (usdc_notional * 10**4).round * 100
+        taker_amount = (size_tokens * 10**2).round * 10000
+      end
     else
-      # SELL: maker=tokens (2 decimals), taker=USDC (4 decimals)
+      # SELL: maker=tokens (2 decimals), taker=USDC (4 decimals) — same for both limit and FAK
       maker_amount = (size_tokens * 10**2).round * 10000
       taker_amount = (usdc_notional * 10**4).round * 100
     end
@@ -560,13 +569,14 @@ class PolymarketClobClient
   # - For SELL: maker (tokens) max 2 decimals, taker (USDC) max 4 decimals
   # - For BUY:  maker (USDC)  max 4 decimals, taker (tokens) max 2 decimals
   # Returns [rounded_size_tokens, rounded_usdc_notional]
-  def normalize_for_precision(side:, price:, size:)
+  def normalize_for_precision(side:, price:, size:, order_type: nil)
     s = side.to_s.upcase
-    if s == 'BUY'
-      # BUY: taker=tokens (2 dp), maker=USDC (4 dp)
-      size_tokens = size.round(2)
-      usdc_notional = (size_tokens * price).round(4)
+    if order_type == 'FAK' && s == 'BUY'
+      # Market BUY: maker=USDC (2 dp), taker=tokens (4 dp)
+      usdc_notional = (size * price).round(2)
+      size_tokens = (usdc_notional / price).round(4)
     else
+      # Limit (or market SELL): maker precision unchanged
       size_tokens = size.round(2)
       usdc_notional = (size_tokens * price).round(4)
     end
@@ -815,12 +825,14 @@ class PolymarketClobClient
   end
 
   # Simplified submit_order that doesn't create PolymarketOrder records
-  def submit_order_simple(signed_order, expiration_epoch: nil)
+  def submit_order_simple(signed_order, expiration_epoch: nil, order_type: nil)
     creds = get_or_refresh_api_creds
     path = '/order'
 
-    # Determine order type: GTD (Good Till Date) if expiration is set, otherwise GTC (Good Till Cancel)
-    order_type = if expiration_epoch.is_a?(Integer) && expiration_epoch > 0
+    # Resolve order type: explicit param takes precedence, then GTD/GTC fallback
+    resolved_order_type = if order_type.present?
+      order_type
+    elsif expiration_epoch.is_a?(Integer) && expiration_epoch > 0
       'GTD'
     else
       'GTC'
@@ -829,13 +841,13 @@ class PolymarketClobClient
     body_hash = {
       order: signed_order,
       owner: creds['apiKey'],
-      orderType: order_type
+      orderType: resolved_order_type
     }
 
     # Convert to JSON for HMAC signature and sending
     body_json = body_hash.to_json
     Rails.logger.info("=== Submitting Order (Simple) ===")
-    Rails.logger.info("Order type: #{order_type}, expiration: #{expiration_epoch ? Time.at(expiration_epoch) : 'none'}")
+    Rails.logger.info("Order type: #{resolved_order_type}, expiration: #{expiration_epoch ? Time.at(expiration_epoch) : 'none'}")
 
     begin
       response = authenticated_post(path, body_json)
