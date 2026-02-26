@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.1].define(version: 2026_02_17_134221) do
+ActiveRecord::Schema[7.1].define(version: 2026_02_26_033856) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "plpgsql"
 
@@ -318,7 +318,6 @@ ActiveRecord::Schema[7.1].define(version: 2026_02_17_134221) do
     t.index ["last_checked_at"], name: "index_simple_trades_on_last_checked_at"
     t.index ["order_id"], name: "index_simple_trades_on_order_id"
     t.index ["status"], name: "index_simple_trades_on_status"
-    t.index ["transaction_hash", "copybot_watcher_id"], name: "idx_simple_trades_unique_tx_watcher", unique: true
     t.index ["transaction_hash"], name: "index_simple_trades_on_transaction_hash"
   end
 

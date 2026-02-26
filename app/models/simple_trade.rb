@@ -3,6 +3,7 @@ class SimpleTrade < ApplicationRecord
 
   belongs_to :copybot_watcher, optional: true
   belongs_to :admin_user
+
   # Status enum: expanded for full order lifecycle tracking
   # 0=pending, 1=open (was 'placed'), 2=partially_filled, 3=filled, 5=expired, 6=failed, 7=skipped
   # Note: 4 was 'cancelled' but has been merged into 'expired' (we don't manually cancel trades)
@@ -28,11 +29,6 @@ class SimpleTrade < ApplicationRecord
   # Check if order is in terminal state (no more polling needed)
   def terminal?
     filled? || expired? || failed? || skipped?
-  end
-
-  # Market order execution mode
-  def market_order_execution?
-    order_type == 'market'
   end
 
   # Attempt to sync order_id from CLOB API by matching order attributes
@@ -245,18 +241,14 @@ class SimpleTrade < ApplicationRecord
     Rails.logger.info("Placing bet for SimpleTrade ##{id}")
 
     begin
-      # Market order trades pass order_type: 'FAK' (Polymarket API value) and no expiration
-      place_args = {
+      response = client.place_bet_simple(
         token_id: clob_token_id,
         side: side,
         price: price,
         size: size,
         neg_risk: neg_risk,
-        expiration_epoch: market_order_execution? ? nil : expiration_epoch,
-        order_type: market_order_execution? ? 'FAK' : nil
-      }
-
-      response = client.place_bet_simple(**place_args)
+        expiration_epoch: expiration_epoch
+      )
 
       # Extract order_id from response
       order_id_value = response['orderID'] || response['orderId']
@@ -283,7 +275,6 @@ class SimpleTrade < ApplicationRecord
       )
 
       Rails.logger.info("✓ Successfully placed bet for SimpleTrade ##{id} - Order ID: #{order_id_value}, Status: #{initial_status}")
-
       response
     rescue => e
       # Update SimpleTrade with failure
@@ -441,14 +432,9 @@ class SimpleTrade < ApplicationRecord
       end
     end
 
-    # Compute target price with slippage (only for taker/market trades)
+    # Compute target price with slippage (same logic as CopybotWatcherProcessor)
     source_price = trade_data[:price].to_f
-    source_maker_or_taker = trade_data[:maker_or_taker]
-    is_taker = source_maker_or_taker.nil? || source_maker_or_taker.to_s.upcase == 'TAKER'
-    computed_price = if !is_taker
-      Rails.logger.info("SimpleTrade: skipping slippage for MAKER trade (using source price #{source_price})")
-      source_price
-    elsif trade_data[:side].to_s.upcase == 'BUY'
+    computed_price = if trade_data[:side].to_s.upcase == 'BUY'
       apply_buy_slippage(source_price, copybot_watcher.max_slippage_cents_buy)
     else
       apply_sell_slippage(source_price, copybot_watcher.max_slippage_cents_sell)
@@ -563,18 +549,7 @@ class SimpleTrade < ApplicationRecord
       end
     end
 
-    # Determine order type: taker trades (or unknown) use market/FAK, maker trades use limit
-    is_market_order = is_taker
-
-    market_order_attrs = if is_market_order
-      {
-        order_type: :market,
-        expiration_epoch: nil  # Market orders are immediate (FAK), no expiration on signed order
-      }
-    else
-      { order_type: :limit }
-    end
-
+    # Calculate expiration_epoch using watcher's expiration settings
     # Create SimpleTrade record with computed values
     simple_trade = create!(
       build_common_attributes(
@@ -592,11 +567,10 @@ class SimpleTrade < ApplicationRecord
         size: computed_size,
         amount_usdc: (computed_size * computed_price).round(6),
         status: :pending
-      ).merge(market_order_attrs)
+      )
     )
 
-    execution_type = is_market_order ? 'MARKET' : 'LIMIT'
-    Rails.logger.info("✓ Created SimpleTrade ##{simple_trade.id} [#{execution_type}] - #{trade_data[:side]} #{computed_size} shares at $#{computed_price} ($#{(computed_size * computed_price).round(2)}) (source: #{source_shares} @ $#{source_price})")
+    Rails.logger.info("✓ Created SimpleTrade ##{simple_trade.id} - #{trade_data[:side]} #{computed_size} shares at $#{computed_price} ($#{(computed_size * computed_price).round(2)}) (source: #{source_shares} @ $#{source_price})")
     simple_trade
   rescue => e
     Rails.logger.error("Failed to create SimpleTrade: #{e.message}")
@@ -641,7 +615,7 @@ class SimpleTrade < ApplicationRecord
   end
 
   # Compute size from watcher settings (same logic as CopybotWatcherProcessor)
-  MINIMUM_SHARES = 1.0
+  MINIMUM_SHARES = 5.0
 
   def self.compute_size(watcher, source_shares, price, side)
     computed = case watcher.copy_size_mode
@@ -732,6 +706,13 @@ class SimpleTrade < ApplicationRecord
   # Compute order expiration time based on watcher settings and event timing
   # Uses same logic as CopybotWatcherProcessor.compute_expiration_epoch
   def self.compute_expiration_epoch(watcher, game_start_time)
+    # If watcher wants to use game start time directly as expiry
+    # Note: max_days_until_event_start skip is already handled upstream before this method is called
+    if watcher.use_game_start_as_expiry && game_start_time && game_start_time > Time.current
+      Rails.logger.info("SimpleTrade: Using game start time as expiry: #{game_start_time.iso8601}")
+      return game_start_time.to_i
+    end
+
     # If watcher has expire_minutes_before_event_start and we have game_start_time
     if watcher.expire_minutes_before_event_start && game_start_time
       # Calculate expiry based on event start time
