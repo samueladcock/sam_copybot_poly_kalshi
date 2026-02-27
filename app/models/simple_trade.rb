@@ -470,6 +470,19 @@ class SimpleTrade < ApplicationRecord
     source_shares = trade_data[:shares] || trade_data[:size] || 0
     computed_size = compute_size(copybot_watcher, source_shares, computed_price, trade_data[:side])
 
+    # For FAK market BUY with percent sizing: the share count doesn't account for
+    # the inflated slippage price. Without correction, USDC committed = shares * slippage_price
+    # which overshoots the intended value (shares * source_price). Rebase so the USDC
+    # commitment matches the original trade value.
+    if copybot_watcher.order_execution_market? && copybot_watcher.percent? &&
+       trade_data[:side].to_s.upcase == 'BUY' && computed_size && computed_size > 0 &&
+       computed_price != source_price
+      intended_usdc = computed_size * source_price
+      original_size = computed_size
+      computed_size = (intended_usdc / computed_price).round(6)
+      Rails.logger.info("SimpleTrade: FAK percent BUY rebase: #{original_size.round(4)} shares @ $#{source_price} = $#{intended_usdc.round(4)} → #{computed_size.round(4)} shares at slippage price $#{computed_price}")
+    end
+
     if computed_size.nil? || computed_size <= 0
       reason = computed_size.nil? ? "Computed size is nil (below minimum for SELL orders)" : "Invalid computed size: #{computed_size}"
       Rails.logger.warn("SimpleTrade: skipping trade - #{reason}")
