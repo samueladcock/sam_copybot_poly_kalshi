@@ -44,3 +44,5 @@ gem "stimulus-rails", "~> 1.3"
 gem 'nio4r', '~> 2.5.9'
 
 gem 'pgsync'
+gem "sentry-ruby"
+gem "sentry-rails"
