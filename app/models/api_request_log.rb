@@ -18,7 +18,7 @@ class ApiRequestLog < ApplicationRecord
   # Callbacks
   # after_create :enrich_polymarket_transaction, if: :polymarket_transaction?
 
-  after_create :generate_simple_trade!
+  after_create_commit :enqueue_generate_simple_trade
 
   # Scopes
   scope :polymarket_transactions, -> {
@@ -56,42 +56,8 @@ class ApiRequestLog < ApplicationRecord
     wallet&.admin_user
   end
 
-  def generate_simple_trade!
-    unless admin_user
-      destroy!
-      return nil
-    end
-    # Extract trade data from webhook
-    trade_data = extract_trade_data!
-    return nil unless trade_data
-
-    # Extract market data to get game_start_time and neg_risk
-    market_data_array = extract_market_data!
-    return nil unless market_data_array&.any?
-
-    market_data = market_data_array.first
-    return nil unless market_data
-
-    created_count = 0
-    CopybotWatcher.enabled.where(polymarket_account: admin_user.polymarket_accounts).each do |watcher|
-      trade_addr = (trade_data[:proxy_wallet] || trade_data[:user]).to_s.downcase
-      watcher_addr = watcher.source_wallet_address.to_s.downcase
-      next unless watcher_addr == trade_addr
-
-      SimpleTrade.create_from_trade_and_market_data(
-        api_request_log: self,
-        trade_data: trade_data,
-        market_data: market_data,
-        copybot_watcher: watcher,
-        admin_user: admin_user
-      )
-      created_count += 1
-    end
-
-    # No CopybotWatcher handles this trade — delete the log
-    if created_count.zero?
-      destroy!
-    end
+  def enqueue_generate_simple_trade
+    GenerateSimpleTradeJob.perform_later(id)
   end
 
   def extract_trade_data!
