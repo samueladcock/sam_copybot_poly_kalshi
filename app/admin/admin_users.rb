@@ -79,6 +79,15 @@ ActiveAdmin.register AdminUser do
     end
   end
 
+  member_action :test_sentry, method: :post do
+    Sentry.capture_message("Test Sentry event from #{current_admin_user.email}")
+    redirect_to admin_admin_user_path(resource), notice: "Test event sent to Sentry."
+  end
+
+  action_item :test_sentry, only: :show, if: proc { current_admin_user.superadmin? } do
+    link_to "Test Sentry", test_sentry_admin_admin_user_path(resource), method: :post, data: { confirm: "Send a test event to Sentry?" }
+  end
+
   member_action :generate_reset_token, method: :get do
     @reset_token = resource.password_reset_tokens.create!
     render :generate_reset_token, layout: 'active_admin'
