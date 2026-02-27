@@ -112,9 +112,14 @@ ActiveAdmin.register SimpleTrade do
       end
     end
     column 'Filled $', :filled_value do |trade|
-      # Filled value = filled_size * price
-      if trade.filled_size && trade.filled_size > 0 && trade.price
-        number_to_currency(trade.filled_size * trade.price)
+      if trade.filled_size && trade.filled_size > 0
+        if trade.order_type == 'market' && trade.amount_usdc.present? && trade.amount_usdc > 0
+          number_to_currency(trade.amount_usdc)
+        elsif trade.price
+          number_to_currency(trade.filled_size * trade.price)
+        else
+          '-'
+        end
       else
         '-'
       end
@@ -199,9 +204,14 @@ ActiveAdmin.register SimpleTrade do
         end
       end
       row 'Filled Value' do |trade|
-        # Filled value = filled_size * price
-        if trade.filled_size && trade.filled_size > 0 && trade.price
-          number_to_currency(trade.filled_size * trade.price)
+        if trade.filled_size && trade.filled_size > 0
+          if trade.order_type == 'market' && trade.amount_usdc.present? && trade.amount_usdc > 0
+            number_to_currency(trade.amount_usdc)
+          elsif trade.price
+            number_to_currency(trade.filled_size * trade.price)
+          else
+            '-'
+          end
         else
           '-'
         end
@@ -348,9 +358,12 @@ ActiveAdmin.register SimpleTrade do
       trade.size && trade.price ? (trade.size * trade.price).round(6) : nil
     end
     column :filled_value do |trade|
-      # Filled value = filled_size * price
-      if trade.filled_size && trade.filled_size > 0 && trade.price
-        (trade.filled_size * trade.price).round(6)
+      if trade.filled_size && trade.filled_size > 0
+        if trade.order_type == 'market' && trade.amount_usdc.present? && trade.amount_usdc > 0
+          trade.amount_usdc.round(6)
+        elsif trade.price
+          (trade.filled_size * trade.price).round(6)
+        end
       end
     end
     column :transaction_hash
