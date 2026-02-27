@@ -77,8 +77,6 @@ ActiveAdmin.register AdminUser do
         end
       end
     end
-
-    active_admin_comments
   end
 
   member_action :generate_reset_token, method: :get do
