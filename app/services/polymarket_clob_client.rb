@@ -24,10 +24,10 @@ class PolymarketClobClient
   CLOB_URL = 'https://clob.polymarket.com'.freeze
   # base_uri CLOB_URL
   CHAIN_ID = 137 # Polygon mainnet
-  
+
   # Standard exchange contract
   EXCHANGE_CONTRACT = '0x4bFb41d5B3570DeFd03C39a9A4D8dE6Bd8B8982E'.freeze
-  
+
   # NegRisk exchange contract (used for negRisk markets)
   NEG_RISK_EXCHANGE_CONTRACT = '0xC5d563A36AE78145C45a50134d48A1215220f80a'.freeze
 
@@ -45,7 +45,7 @@ class PolymarketClobClient
     raise 'Account not ready to trade' unless account.ready_to_trade?
     @api_creds = nil  # Will be lazily loaded
   end
-  
+
   # Test connection using /health endpoint (no auth required)
   def test_connection
     response = authenticated_get('/data/orders')
@@ -54,7 +54,7 @@ class PolymarketClobClient
     Rails.logger.error("PolymarketClobClient test_connection failed: #{e.message}")
     false
   end
-  
+
   # Check account access status
   def check_access_status
     response = authenticated_get('/auth/access-status')
@@ -72,42 +72,42 @@ class PolymarketClobClient
   def get_balances
     Rails.logger.info("=== Fetching On-Chain Balance ===")
     Rails.logger.info("Checking proxy wallet: #{@account.funder_address}")
-    
+
     balance = get_onchain_usdc_balance
-    
+
     if balance
       { 'USDC' => balance.to_s }
     else
       nil
     end
   end
-  
+
   # Get on-chain USDC balance (checks both USDC tokens)
   def get_onchain_usdc_balance
     # Try both USDC tokens - Polymarket may use either
     usdc_native = check_token_balance('0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359') # Native USDC
     usdc_bridged = check_token_balance('0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174') # USDC.e
-    
+
     # Use whichever has a balance (or combine both)
     total_balance = usdc_native + usdc_bridged
-    
+
     Rails.logger.info("✅ USDC Balances:")
     Rails.logger.info("  Native USDC: $#{usdc_native.round(2)}")
     Rails.logger.info("  USDC.e: $#{usdc_bridged.round(2)}")
     Rails.logger.info("  Total: $#{total_balance.round(2)}")
-    
+
     total_balance.round(2)
   end
-  
+
   private
-  
+
   def check_token_balance(token_address)
     polygon_rpc = 'https://polygon-mainnet.g.alchemy.com/v2/WmL2QdgHyYncDfo6_gyrh'
-    
+
     function_selector = '0x70a08231'
     padded_address = @account.funder_address.gsub(/^0x/, '').downcase.rjust(64, '0')
     data = function_selector + padded_address
-    
+
     response = HTTParty.post(
       polygon_rpc,
       headers: { 'Content-Type' => 'application/json' },
@@ -121,7 +121,7 @@ class PolymarketClobClient
         id: 1
       }.to_json
     )
-    
+
     if response.success? && response['result']
       balance_raw = response['result'].to_i(16)
       balance_raw / 1_000_000.0
@@ -132,9 +132,9 @@ class PolymarketClobClient
     Rails.logger.error("Error checking token #{token_address}: #{e.message}")
     0.0
   end
-  
+
   public
-  
+
   # Get orders (active orders for the account)
   # Docs: https://docs.polymarket.com/developers/CLOB/orders/get-active-order
   # Endpoint: GET /data/orders
@@ -185,7 +185,7 @@ class PolymarketClobClient
     unless check_allowances(neg_risk: neg_risk)
       raise "Funder has not approved Exchange contract to spend USDC. User must approve first."
     end
-    
+
     # Normalize amounts to exchange precision before validating notional
     normalized_price = price.to_f.round(2)
     size_tokens, usdc_notional = normalize_for_precision(side: side, price: normalized_price, size: size.to_f)
@@ -196,12 +196,12 @@ class PolymarketClobClient
       min_size = (1.0 / (side.upcase == 'BUY' ? normalized_price : (1.0 - normalized_price))).ceil
       raise ArgumentError, "Order notional $#{notional.round(2)} is below $1 minimum. Need at least #{min_size} shares at this price."
     end
-    
+
     Rails.logger.info("=== Placing Bet ===")
     Rails.logger.info("Notional value: $#{notional.round(2)}")
     Rails.logger.info("NegRisk market: #{neg_risk}")
     Rails.logger.info("Precision-adjusted: size_tokens=#{size_tokens}, usdc_notional=#{usdc_notional}")
-    
+
     # Double-check notional after precision rounding matches expected
     actual_notional = if side.upcase == 'BUY'
       usdc_notional  # For BUY, maker amount is the USDC we're paying
@@ -209,7 +209,7 @@ class PolymarketClobClient
       # For SELL, actual USDC notional is what we receive (calculated in normalize_for_precision)
       usdc_notional
     end
-    
+
     if actual_notional < 1.0
       min_size_for_notional = if side.upcase == 'BUY'
         (1.0 / normalized_price).ceil
@@ -218,7 +218,7 @@ class PolymarketClobClient
       end
       raise ArgumentError, "Actual notional $#{actual_notional.round(4)} is below $1 minimum after precision rounding. Need at least #{min_size_for_notional} shares at this price."
     end
-    
+
     order = build_order(
       token_id: token_id,
       side: side,
@@ -226,14 +226,14 @@ class PolymarketClobClient
       size: size_tokens,
       expiration_epoch: expiration_epoch
     )
-    
+
     signed_order = sign_order_eip712(order, neg_risk: neg_risk)
     submit_order(signed_order, trade: trade, order_price: normalized_price, order_size: size_tokens, expiration_epoch: expiration_epoch)
   end
-  
+
   # Simplified place_bet that doesn't create PolymarketOrder records
   # Returns the API response directly for SimpleTrade to handle
-  def place_bet_simple(token_id:, side:, price:, size:, neg_risk: false, expiration_epoch: nil)
+  def place_bet_simple(token_id:, side:, price:, size:, neg_risk: false, expiration_epoch: nil, order_type: nil)
     # Validate inputs (like Python's validators)
     raise ArgumentError, "side must be BUY or SELL" unless ['BUY', 'SELL'].include?(side.to_s.upcase)
     raise ArgumentError, "price must be between 0.01 and 0.99" unless (0.01..0.99).cover?(price.to_f)
@@ -242,10 +242,10 @@ class PolymarketClobClient
     unless check_allowances(neg_risk: neg_risk)
       raise "Funder has not approved Exchange contract to spend USDC. User must approve first."
     end
-    
+
     # Normalize amounts to exchange precision before validating notional
     normalized_price = price.to_f.round(2)
-    size_tokens, usdc_notional = normalize_for_precision(side: side, price: normalized_price, size: size.to_f)
+    size_tokens, usdc_notional = normalize_for_precision(side: side, price: normalized_price, size: size.to_f, order_type: order_type)
 
     # Validate minimum notional ($1) - matches Python's guard (after precision rounding)
     notional = (side.upcase == 'BUY' ? normalized_price : (1.0 - normalized_price)) * size_tokens
@@ -253,18 +253,19 @@ class PolymarketClobClient
       min_size = (1.0 / (side.upcase == 'BUY' ? normalized_price : (1.0 - normalized_price))).ceil
       raise ArgumentError, "Order notional $#{notional.round(2)} is below $1 minimum. Need at least #{min_size} shares at this price."
     end
-    
+
     Rails.logger.info("=== Placing Bet (Simple) ===")
+    Rails.logger.info("Order type: #{order_type || 'GTC (limit)'}")
     Rails.logger.info("Notional value: $#{notional.round(2)}")
     Rails.logger.info("NegRisk market: #{neg_risk}")
-    
+
     # Double-check notional after precision rounding
     actual_notional = if side.upcase == 'BUY'
       usdc_notional
     else
       usdc_notional
     end
-    
+
     if actual_notional < 1.0
       min_size_for_notional = if side.upcase == 'BUY'
         (1.0 / normalized_price).ceil
@@ -273,19 +274,20 @@ class PolymarketClobClient
       end
       raise ArgumentError, "Actual notional $#{actual_notional.round(4)} is below $1 minimum after precision rounding. Need at least #{min_size_for_notional} shares at this price."
     end
-    
+
     order = build_order(
       token_id: token_id,
       side: side,
       price: normalized_price,
       size: size_tokens,
-      expiration_epoch: expiration_epoch
+      expiration_epoch: expiration_epoch,
+      order_type: order_type
     )
-    
+
     signed_order = sign_order_eip712(order, neg_risk: neg_risk)
-    submit_order_simple(signed_order, expiration_epoch: expiration_epoch)
+    submit_order_simple(signed_order, expiration_epoch: expiration_epoch, order_type: order_type)
   end
-  
+
   # Copy existing PolymarketTrade
   def copy_trade(polymarket_trade)
     # Auto-detect negRisk from trade's raw_json market data
@@ -403,18 +405,18 @@ class PolymarketClobClient
   def get_market_info(slug)
     client = PolymarketClient.new
     markets = client.market_by_slug(slug)
-    
+
     return nil unless markets&.any?
-    
+
     # market_by_slug returns an array, get the first one
     market = markets.first
-    
+
     # Extract outcomes, prices, and token IDs
     # These fields come as JSON strings, need to parse them
     outcomes = JSON.parse(market['outcomes'] || '[]')
     prices = JSON.parse(market['outcomePrices'] || '[]')
     token_ids = JSON.parse(market['clobTokenIds'] || '[]')
-    
+
     {
       title: market['question'],
       slug: slug,
@@ -430,25 +432,25 @@ class PolymarketClobClient
       end
     }
   end
-  
+
   private
-  
+
   def authenticated_get(path)
     uri = URI("#{CLOB_URL}#{path}")
     headers = create_l2_headers('GET', path, '')
     self.class.get(uri.to_s, headers: headers)
   end
-  
+
   def authenticated_post(path, body_json)
     # Use JSON string for HMAC signature calculation
     headers = create_l2_headers('POST', path, body_json)
-    
+
     # Critical: Match Python client headers EXACTLY (from py_clob_client/http_helpers/helpers.py)
     headers['Content-Type'] = 'application/json'
     headers['Accept'] = '*/*'
     headers['Connection'] = 'keep-alive'
     headers['User-Agent'] = 'ruby_clob_client'
-    
+
     # Use absolute URL to avoid any base_uri/proxy resolution issues
     response = self.class.post("#{CLOB_URL}#{path}", headers: headers, body: body_json)
     response
@@ -461,16 +463,16 @@ class PolymarketClobClient
   def check_allowances(neg_risk: false)
     # Check if funder has approved the Exchange contract
     usdc_contract = '0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174' # USDC.e
-    
+
     # Use correct exchange contract based on market type
     exchange_address = neg_risk ? NEG_RISK_EXCHANGE_CONTRACT : EXCHANGE_CONTRACT
-    
+
     # Call allowance(owner, spender) on USDC contract
     function_selector = '0xdd62ed3e' # allowance(address,address)
     owner = @account.funder_address.gsub(/^0x/, '').rjust(64, '0')
     spender = exchange_address.gsub(/^0x/, '').rjust(64, '0')
     data = function_selector + owner + spender
-    
+
     response = HTTParty.post(
       'https://polygon-mainnet.g.alchemy.com/v2/WmL2QdgHyYncDfo6_gyrh',
       headers: { 'Content-Type' => 'application/json' },
@@ -484,7 +486,7 @@ class PolymarketClobClient
         id: 1
       }.to_json
     )
-    
+
     if response.success? && response['result']
       allowance = response['result'].to_i(16)
       Rails.logger.info("USDC Allowance: #{allowance / 1e6} USDC")
@@ -492,53 +494,60 @@ class PolymarketClobClient
     else
       false
     end
-  end  
-  
-  def build_order(token_id:, side:, price:, size:, expiration_epoch: nil)
+  end
+
+  def build_order(token_id:, side:, price:, size:, expiration_epoch: nil, order_type: nil)
     # Convert token_id to integer
     token_id_int = if token_id.to_s.start_with?('0x')
       token_id.to_s.gsub(/^0x/, '').to_i(16)
     else
       token_id.to_i
     end
-    
+
     normalized_price = price.to_f.round(2)
-    size_tokens, usdc_notional = normalize_for_precision(side: side, price: normalized_price, size: size.to_f)
+    size_tokens, usdc_notional = normalize_for_precision(side: side, price: normalized_price, size: size.to_f, order_type: order_type)
 
     if side.upcase == 'BUY'
-      # BUY: maker=USDC (4 decimals), taker=tokens (2 decimals)
-      # Ensure amounts are properly rounded to required precision:
-      # - 4 decimals = multiply by 10^4, round, then * 100 to get to 10^6 units
-      # - 2 decimals = multiply by 10^2, round, then * 10000 to get to 10^6 units
-      maker_amount = (usdc_notional * 10**4).round * 100
-      taker_amount = (size_tokens * 10**2).round * 10000
+      if order_type == 'FAK'
+        # Market BUY: maker=USDC (2 decimals), taker=tokens (4 decimals)
+        # - 2 decimals = multiply by 10^2, round, then * 10000 to get to 10^6 units
+        # - 4 decimals = multiply by 10^4, round, then * 100 to get to 10^6 units
+        maker_amount = (usdc_notional * 10**2).round * 10000
+        taker_amount = (size_tokens * 10**4).round * 100
+      else
+        # Limit BUY: maker=USDC (4 decimals), taker=tokens (2 decimals)
+        # - 4 decimals = multiply by 10^4, round, then * 100 to get to 10^6 units
+        # - 2 decimals = multiply by 10^2, round, then * 10000 to get to 10^6 units
+        maker_amount = (usdc_notional * 10**4).round * 100
+        taker_amount = (size_tokens * 10**2).round * 10000
+      end
     else
-      # SELL: maker=tokens (2 decimals), taker=USDC (4 decimals)
+      # SELL: maker=tokens (2 decimals), taker=USDC (4 decimals) — same for both limit and FAK
       maker_amount = (size_tokens * 10**2).round * 10000
       taker_amount = (usdc_notional * 10**4).round * 100
     end
-  
+
     # maker = funder (proxy wallet where USDC is held)
     # signer = address derived from private key (authorizes the order)
     # This matches py-clob-client: maker=self.funder, signer=self.signer.address()
     # IMPORTANT: Use checksummed addresses for signing (EIP-712 normalizes them)
     maker_address = checksum_address(@account.funder_address)
     signer_address = checksum_address(@account.funder_key.address.to_s)
-    
+
     # Use signature_type from account (1=Magic/email, 2=Browser wallet)
     sig_type = @account.signature_type || PolymarketAccount::SIGNATURE_TYPE_MAGIC
-    
+
     # Calculate expiration: use provided epoch timestamp, or 0 (no expiration)
     expiration_timestamp = if expiration_epoch.is_a?(Integer) && expiration_epoch > 0
       expiration_epoch
     else
       0
     end
-    
+
     # Minimal telemetry
     expiration_info = expiration_timestamp > 0 ? "exp=#{Time.at(expiration_timestamp)}" : "exp=none"
     Rails.logger.info("Building order: token=#{token_id_int}, side=#{side.upcase}, price=#{normalized_price}, size=#{size}, #{expiration_info}")
-    
+
     {
       # Match Python client's salt size (smaller int) to avoid API rejection
       salt: SecureRandom.random_number(2**31 - 1),
@@ -560,30 +569,31 @@ class PolymarketClobClient
   # - For SELL: maker (tokens) max 2 decimals, taker (USDC) max 4 decimals
   # - For BUY:  maker (USDC)  max 4 decimals, taker (tokens) max 2 decimals
   # Returns [rounded_size_tokens, rounded_usdc_notional]
-  def normalize_for_precision(side:, price:, size:)
+  def normalize_for_precision(side:, price:, size:, order_type: nil)
     s = side.to_s.upcase
-    if s == 'BUY'
-      # BUY: taker=tokens (2 dp), maker=USDC (4 dp)
-      size_tokens = size.round(2)
-      usdc_notional = (size_tokens * price).round(4)
+    if order_type == 'FAK' && s == 'BUY'
+      # Market BUY: maker=USDC (2 dp), taker=tokens (4 dp)
+      usdc_notional = (size * price).round(2)
+      size_tokens = (usdc_notional / price).round(4)
     else
+      # Limit (or market SELL): maker precision unchanged
       size_tokens = size.round(2)
       usdc_notional = (size_tokens * price).round(4)
     end
     [size_tokens, usdc_notional]
   end
-  
+
   def sign_order_eip712(order, neg_risk: false)
     # Use correct exchange contract based on market type
     exchange_address = neg_risk ? NEG_RISK_EXCHANGE_CONTRACT : EXCHANGE_CONTRACT
-    
+
     domain = {
       name: 'Polymarket CTF Exchange',
       version: '1',
       chainId: CHAIN_ID,
       verifyingContract: exchange_address
     }
-    
+
     types = {
       EIP712Domain: [
         { name: 'name', type: 'string' },
@@ -606,7 +616,7 @@ class PolymarketClobClient
         { name: 'signatureType', type: 'uint8' }
       ]
     }
-    
+
     # Combine into full EIP-712 typed data structure
     typed_data = {
       types: types,
@@ -614,17 +624,17 @@ class PolymarketClobClient
       domain: domain,
       message: order
     }
-    
+
     funder_key = @account.funder_key
     signature = funder_key.sign_typed_data(typed_data)
-    
+
     # Ensure signature has 0x prefix and is properly formatted
     signature = "0x#{signature}" unless signature.start_with?('0x')
-    
+
     # Format order for API submission per CLOB API docs:
-    # Per Python py-clob-client: 
+    # Per Python py-clob-client:
     # - salt: integer
-    # - signatureType: integer  
+    # - signatureType: integer
     # - side: "BUY" or "SELL" string (NOT "0" or "1")
     # - addresses: checksummed (already checksummed in build_order)
     # - amounts, nonce, expiration, feeRateBps: strings
@@ -643,41 +653,41 @@ class PolymarketClobClient
       signatureType: order[:signatureType],                  # integer (keep as-is)
       signature: signature                                   # string
     }
-    
+
     order_for_api
   end
-  
+
   def submit_order(signed_order, trade: nil, order_price: nil, order_size: nil, expiration_epoch: nil)
     creds = get_or_refresh_api_creds
     path = '/order'
-    
+
     # Determine order type: GTD (Good Till Date) if expiration is set, otherwise GTC (Good Till Cancel)
     order_type = if expiration_epoch.is_a?(Integer) && expiration_epoch > 0
       'GTD'
     else
       'GTC'
     end
-    
+
     body_hash = {
       order: signed_order,
       owner: creds['apiKey'],
       orderType: order_type
     }
-    
+
     # Convert to JSON for HMAC signature and sending
     body_json = body_hash.to_json
     Rails.logger.info("=== Submitting Order ===")
     Rails.logger.info("Order type: #{order_type}, expiration: #{expiration_epoch ? Time.at(expiration_epoch) : 'none'}")
-    
+
     # Extract order details before submission (needed for failed order record)
     order_side = (signed_order[:side].to_s == '0' || signed_order[:side].to_s.upcase == 'BUY') ? 'BUY' : 'SELL'
     order_token_id = signed_order[:tokenId].to_s
-    
+
     begin
       response = authenticated_post(path, body_json)
       unless response.success?
         error_data = JSON.parse(response.body) rescue {}
-        
+
         # Extract meaningful error message, avoiding large response bodies
         error_msg = if error_data['errorMsg'].present?
           error_data['errorMsg'].to_s
@@ -690,7 +700,7 @@ class PolymarketClobClient
         else
           "HTTP #{response.code} error"
         end
-        
+
         create_failed_order(order_side, order_token_id, body_hash, error_data, "Order placement failed: #{error_msg}", trade: trade, order_price: order_price, order_size: order_size)
         raise StandardError.new("Order placement failed: #{error_msg}")
       end
@@ -704,7 +714,7 @@ class PolymarketClobClient
         raise
       end
     end
-    
+
     parsed = JSON.parse(response.body)
     begin
       Rails.logger.info("Creating PolymarketOrder: #{parsed}")
@@ -721,14 +731,14 @@ class PolymarketClobClient
         'expired' => 'EXPIRED'
       }
       normalized_status = status_map[raw_status] || 'OPEN'
-      
+
       # Extract fill data if order was immediately matched/filled
       filled_size = if normalized_status == 'FILLED' && parsed['takingAmount']
         parsed['takingAmount'].to_f
       else
         nil
       end
-      
+
       avg_fill_price = if normalized_status == 'FILLED' && parsed['makingAmount'] && parsed['takingAmount']
         parsed['makingAmount'].to_f / parsed['takingAmount'].to_f
       else
@@ -767,17 +777,17 @@ class PolymarketClobClient
       Rails.logger.error("Backtrace: #{e.backtrace.first(5).join("\n")}")
       Rails.logger.error("Order data: account=#{@account.id}, trade=#{trade&.id}, order_id=#{parsed['orderID'] || parsed['orderId']}")
     end
-    
+
     parsed
   end
-  
+
   def create_l2_headers(method, path, body = '')
     timestamp = Time.now.to_i.to_s
     creds = get_or_refresh_api_creds
-    
+
     message = timestamp + method + path
     message += body if body && !body.empty?
-    
+
     begin
       decoded_secret = Base64.urlsafe_decode64(creds['secret'])
     rescue ArgumentError
@@ -785,10 +795,10 @@ class PolymarketClobClient
       secret_with_padding += '=' * (4 - secret_with_padding.length % 4) if secret_with_padding.length % 4 != 0
       decoded_secret = Base64.urlsafe_decode64(secret_with_padding)
     end
-    
+
     hmac_digest = OpenSSL::HMAC.digest('sha256', decoded_secret, message)
     signature = Base64.urlsafe_encode64(hmac_digest).chomp
-    
+
     {
       'POLY_ADDRESS' => checksum_address(@account.funder_key.address.to_s),  # Signer address (checksummed)
       'POLY_SIGNATURE' => signature,
@@ -797,12 +807,12 @@ class PolymarketClobClient
       'POLY_PASSPHRASE' => creds['passphrase']
     }
   end
-  
-  
+
+
   # Get API credentials (stored in database)
   def get_or_refresh_api_creds
     return @api_creds if @api_creds
-    
+
     @api_creds = {
       'apiKey' => @account.api_key,
       'secret' => @account.api_secret,
@@ -813,35 +823,37 @@ class PolymarketClobClient
     Rails.logger.error("Failed to load API credentials: #{e.message}")
     raise "Cannot authenticate with Polymarket CLOB: #{e.message}"
   end
-  
+
   # Simplified submit_order that doesn't create PolymarketOrder records
-  def submit_order_simple(signed_order, expiration_epoch: nil)
+  def submit_order_simple(signed_order, expiration_epoch: nil, order_type: nil)
     creds = get_or_refresh_api_creds
     path = '/order'
-    
-    # Determine order type: GTD (Good Till Date) if expiration is set, otherwise GTC (Good Till Cancel)
-    order_type = if expiration_epoch.is_a?(Integer) && expiration_epoch > 0
+
+    # Resolve order type: explicit param takes precedence, then GTD/GTC fallback
+    resolved_order_type = if order_type.present?
+      order_type
+    elsif expiration_epoch.is_a?(Integer) && expiration_epoch > 0
       'GTD'
     else
       'GTC'
     end
-    
+
     body_hash = {
       order: signed_order,
       owner: creds['apiKey'],
-      orderType: order_type
+      orderType: resolved_order_type
     }
-    
+
     # Convert to JSON for HMAC signature and sending
     body_json = body_hash.to_json
     Rails.logger.info("=== Submitting Order (Simple) ===")
-    Rails.logger.info("Order type: #{order_type}, expiration: #{expiration_epoch ? Time.at(expiration_epoch) : 'none'}")
-    
+    Rails.logger.info("Order type: #{resolved_order_type}, expiration: #{expiration_epoch ? Time.at(expiration_epoch) : 'none'}")
+
     begin
       response = authenticated_post(path, body_json)
       unless response.success?
         error_data = JSON.parse(response.body) rescue {}
-        
+
         # Extract meaningful error message
         error_msg = if error_data['errorMsg'].present?
           error_data['errorMsg'].to_s
@@ -853,7 +865,7 @@ class PolymarketClobClient
         else
           "HTTP #{response.code} error"
         end
-        
+
         Rails.logger.error("Order placement failed: #{error_msg}")
         raise StandardError.new("Order placement failed: #{error_msg}")
       end
@@ -861,12 +873,12 @@ class PolymarketClobClient
       Rails.logger.error("Order submission error: #{e.message}")
       raise
     end
-    
+
     parsed = JSON.parse(response.body)
     Rails.logger.info("✓ Order submitted successfully: #{parsed['orderID'] || parsed['orderId']}")
     parsed
   end
-  
+
   def create_failed_order(side, token_id, payload, error_response, error_message, trade: nil, order_price: nil, order_size: nil)
     PolymarketOrder.create!(
       polymarket_account: @account,
@@ -888,7 +900,7 @@ class PolymarketClobClient
   rescue => e
     Rails.logger.error("Failed to create FAILED order record: #{e.message}")
   end
-  
+
   def parse_response(response)
     return nil unless response.success?
     JSON.parse(response.body)
@@ -1554,4 +1566,3 @@ class PolymarketClobClient
     end
   end
 end
-

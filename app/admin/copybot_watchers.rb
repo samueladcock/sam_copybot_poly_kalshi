@@ -4,6 +4,7 @@ ActiveAdmin.register CopybotWatcher do
   permit_params :polymarket_account_id,
                 :source_wallet_address,
                 :selected_wallet_id,
+                :order_execution_type,
                 :trade_type_filter,
                 :copy_size_mode,
                 :copy_size_value,
@@ -27,6 +28,7 @@ ActiveAdmin.register CopybotWatcher do
     id_column
     column :polymarket_account
     column :source_wallet_address
+    column :order_execution_type
     column :trade_type_filter
     column :copy_size_mode
     column :copy_size_value
@@ -68,6 +70,7 @@ ActiveAdmin.register CopybotWatcher do
         include_blank: true,
         label: 'Pick existing wallet'
       # f.input :source_wallet_address, hint: "paste a wallet address (0x...) to watch."
+      f.input :order_execution_type, as: :select, collection: CopybotWatcher.order_execution_types.keys, include_blank: false, hint: "Market (FAK): fill immediately at price cap then cancel remainder. Limit (GTD): place order with expiry, wait for fill."
       f.input :trade_type_filter, as: :select, collection: CopybotWatcher.trade_type_filters.keys, include_blank: false, hint: "Maker/taker detection may be imperfect; choose cautiously."
       f.input :copy_size_mode, as: :select, collection: CopybotWatcher.copy_size_modes.keys, include_blank: false
       f.input :copy_size_value, hint: "If percent, 0–100. If fixed_usdc, amount in USDC."
@@ -91,6 +94,7 @@ ActiveAdmin.register CopybotWatcher do
       row :id
       row :polymarket_account
       row :source_wallet_address
+      row :order_execution_type
       row :trade_type_filter
       row :copy_size_mode
       row :copy_size_value
@@ -114,7 +118,8 @@ ActiveAdmin.register CopybotWatcher do
       
       if recent_trades.any?
         div do
-          para "Select a trade below to test the watcher configuration. This will place a LIVE LIMIT ORDER.", class: "inline-hints"
+          order_label = resource.order_execution_market? ? "MARKET (FAK)" : "LIMIT (GTD)"
+          para "Select a trade below to test the watcher configuration. This will place a LIVE #{order_label} ORDER.", class: "inline-hints"
         end
         
         form action: test_admin_copybot_watcher_path(resource), method: :post, data: { turbo: false } do
@@ -143,7 +148,7 @@ ActiveAdmin.register CopybotWatcher do
               class: "button",
               style: "background: #28a745; color: white; padding: 10px 20px; font-size: 14px; border: none; border-radius: 4px; cursor: pointer;",
               data: {
-                confirm: "This will PLACE A LIVE LIMIT ORDER using the selected trade. Proceed?"
+                confirm: "This will PLACE A LIVE #{order_label} ORDER using the selected trade. Proceed?"
               }
           end
         end

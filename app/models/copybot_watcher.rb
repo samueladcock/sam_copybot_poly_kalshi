@@ -14,6 +14,11 @@ class CopybotWatcher < ApplicationRecord
     fixed_usdc: 'fixed_usdc'
   }
 
+  enum order_execution_type: {
+    limit: 'limit',
+    market: 'market'
+  }, _prefix: :order_execution
+
   before_validation :normalize_addresses
 
   # validates :polymarket_account_id, presence: true, uniqueness: true

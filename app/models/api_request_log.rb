@@ -5,7 +5,7 @@ class ApiRequestLog < ApplicationRecord
 
   POLYMARKET_CTF_CONTRACT = "0x4d97dcd97ec945f40cf65f87097ace5ea0476045".freeze
   POLYMARKET_EXCHANGE = "0x4bfb41d5b3570defd03c39a9a4d8de6bd8b8982e".freeze
-  
+
   # Retry schedule: 5s, 15s, 45s, 2min, 5min
   RETRY_DELAYS = [5.seconds, 15.seconds, 45.seconds, 2.minutes, 5.minutes].freeze
   MAX_RETRY_ATTEMPTS = 5
@@ -25,17 +25,17 @@ class ApiRequestLog < ApplicationRecord
     where("content::text ILIKE ?", "%#{POLYMARKET_CTF_CONTRACT}%")
       .where("content::text ILIKE ANY(ARRAY['%erc1155%', '%USDCE%'])")
   }
-  
+
   scope :unenriched_polymarket, -> {
     polymarket_transactions
       .left_joins(:polymarket_trades)
       .where(polymarket_trades: { id: nil })
   }
-  
+
   scope :pending_retry, -> {
     where("next_retry_at IS NOT NULL AND next_retry_at <= ?", Time.current)
   }
-  
+
   scope :failed_enrichment, -> {
     polymarket_transactions
       .left_joins(:polymarket_trades)
@@ -114,7 +114,7 @@ class ApiRequestLog < ApplicationRecord
   # Instance methods
   def polymarket_transaction?
     return false unless content.present?
-    
+
     content_str = content.is_a?(String) ? content : content.to_json
     content_str.downcase.include?(POLYMARKET_CTF_CONTRACT.downcase) &&
       (content_str.downcase.include?('erc1155') || content_str.downcase.include?('usdce'))
@@ -124,20 +124,20 @@ class ApiRequestLog < ApplicationRecord
   def retry_enrichment(attempt = 1)
     # Skip if already has a trade
     return if polymarket_trades.any?
-    
+
     Rails.logger.info("Retry enrichment attempt #{attempt}/#{MAX_RETRY_ATTEMPTS} for ApiRequestLog ##{id}")
-    
+
     # Update attempt counter
     update_column(:enrichment_attempts, attempt)
-    
+
     # Try to enrich
     enricher = ::PolymarketEnricher.new(debug: attempt == MAX_RETRY_ATTEMPTS) # Debug on last attempt
-    
+
     result = nil
     ::EnrichmentLog.log_enrichment(self) do
       result = enricher.enrich_and_save(self, force_update: true)
     end
-    
+
     if result
       # SUCCESS!
       Rails.logger.info("✓ Successfully enriched ApiRequestLog ##{id} on attempt #{attempt}")
@@ -149,15 +149,15 @@ class ApiRequestLog < ApplicationRecord
       # Schedule next retry using .delay
       next_delay = RETRY_DELAYS[attempt]
       next_retry_time = next_delay.from_now
-      
+
       update_columns(
         next_retry_at: next_retry_time,
         enrichment_error: "Market not indexed yet (attempt #{attempt})"
       )
-      
+
       # Use .delay to schedule next retry
       delay(run_at: next_retry_time).retry_enrichment(attempt + 1)
-      
+
       Rails.logger.info("→ Scheduled retry #{attempt + 1}/#{MAX_RETRY_ATTEMPTS} for ApiRequestLog ##{id} at #{next_retry_time}")
     else
       # MAX ATTEMPTS REACHED
@@ -178,17 +178,17 @@ class ApiRequestLog < ApplicationRecord
     ::EnrichmentLog.log_enrichment(self) do
       enricher = ::PolymarketEnricher.new(debug: false)
       result = enricher.enrich_and_save(self, force_update: true)
-      
+
       # If enrichment failed (returned nil), schedule retry using .delay
       if result.nil?
         Rails.logger.info("Initial enrichment failed for ApiRequestLog ##{id}, scheduling retry in 5s")
-        
+
         update_columns(
           enrichment_attempts: 1,
           next_retry_at: 5.seconds.from_now,
           enrichment_error: "Initial enrichment failed - market not indexed yet"
         )
-        
+
         # Use .delay to schedule retry
         delay(run_at: 5.seconds.from_now).retry_enrichment(1)
       else
@@ -200,7 +200,7 @@ class ApiRequestLog < ApplicationRecord
           enrichment_error: nil
         )
       end
-      
+
       result
     end
   rescue => e

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.1].define(version: 2026_02_20_062722) do
+ActiveRecord::Schema[7.1].define(version: 2026_02_26_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "plpgsql"
 
@@ -118,6 +118,7 @@ ActiveRecord::Schema[7.1].define(version: 2026_02_20_062722) do
     t.boolean "skip_if_event_start_time_unknown", default: false, null: false
     t.integer "max_days_until_event_start"
     t.boolean "use_game_start_as_expiry", default: false, null: false
+    t.string "order_execution_type", default: "limit", null: false
     t.index ["polymarket_account_id"], name: "index_copybot_watchers_on_polymarket_account_id"
     t.index ["source_wallet_address"], name: "index_copybot_watchers_on_source_wallet_address"
   end
@@ -308,6 +309,7 @@ ActiveRecord::Schema[7.1].define(version: 2026_02_20_062722) do
     t.jsonb "last_response"
     t.datetime "last_checked_at"
     t.string "condition_id"
+    t.string "order_type", default: "limit", null: false
     t.index ["admin_user_id"], name: "index_simple_trades_on_admin_user_id"
     t.index ["api_request_log_id"], name: "index_simple_trades_on_api_request_log_id"
     t.index ["clob_token_id"], name: "index_simple_trades_on_clob_token_id"
