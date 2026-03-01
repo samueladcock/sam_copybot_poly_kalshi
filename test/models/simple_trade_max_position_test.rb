@@ -201,6 +201,151 @@ class SimpleTradeMaxPositionTest < ActiveSupport::TestCase
     refute result.skipped?, "SELL trade should not be skipped for max position"
   end
 
+  # =========================================================================
+  # Local tracking tests (hybrid API + local)
+  # =========================================================================
+
+  # --- Second trade on same position is capped by local tracking even when API returns $0 ---
+  # Max $200, first trade = 400 shares @ $0.50 = $200. API returns $0 on both calls.
+  # First trade: local $0, api $0 → full $200 goes through.
+  # Second trade: local $200 (from first trade), api $0 → remaining = $0 → skipped.
+  test "second trade blocked by local tracking when API returns 0" do
+    watcher = build_watcher(max_position_value: 200.0, copy_size_mode: "fixed_usdc", copy_size_value: 200.0)
+
+    # First trade goes through (no existing position)
+    first = create_simple_trade(watcher: watcher, position_value: 0.0)
+    assert first.present?, "First trade should be created"
+    refute first.skipped?, "First trade should not be skipped"
+
+    # Second trade on same condition — API still says $0, but local tracking sees the first trade
+    td2 = trade_data(transaction_hash: "0x#{SecureRandom.hex(32)}")
+    api_log2 = ApiRequestLog.create!(kind: "test", url: "https://example.com", content: {}, admin_user: @admin)
+    result = nil
+    stub_position_value(0.0) do
+      stub_clob_client do
+        result = SimpleTrade.create_from_trade_and_market_data(
+          api_request_log: api_log2,
+          trade_data: td2,
+          market_data: market_data,
+          copybot_watcher: watcher,
+          admin_user: @admin
+        )
+      end
+    end
+
+    assert result.present?, "Second trade should be created (as skipped record)"
+    assert result.skipped?, "Second trade should be skipped — local tracking shows position at max"
+    assert_match(/already at or above max/, result.error)
+  end
+
+  # --- Second trade resized by local tracking ---
+  # Max $200, first trade = $100 (200 shares @ $0.50). API returns $0.
+  # Second trade wants $200 → only $100 remaining → resized.
+  test "second trade resized by local tracking when API returns 0" do
+    watcher = build_watcher(max_position_value: 200.0, copy_size_mode: "fixed_usdc", copy_size_value: 100.0)
+
+    # First trade: $100 notional
+    first = create_simple_trade(watcher: watcher, position_value: 0.0)
+    refute first.skipped?, "First trade should not be skipped"
+    assert_equal 200.0, first.size.to_f  # $100 / $0.50 = 200 shares
+
+    # Second trade wants $100 more — but only after local tracking accounts for first
+    td2 = trade_data(transaction_hash: "0x#{SecureRandom.hex(32)}")
+    api_log2 = ApiRequestLog.create!(kind: "test", url: "https://example.com", content: {}, admin_user: @admin)
+    result = nil
+    stub_position_value(0.0) do
+      stub_clob_client do
+        result = SimpleTrade.create_from_trade_and_market_data(
+          api_request_log: api_log2,
+          trade_data: td2,
+          market_data: market_data,
+          copybot_watcher: watcher,
+          admin_user: @admin
+        )
+      end
+    end
+
+    assert result.present?, "Second trade should be created"
+    refute result.skipped?, "Second trade should fit (remaining $100)"
+    assert_equal 200.0, result.size.to_f  # $100 remaining / $0.50 = 200 shares
+  end
+
+  # --- API value used when higher than local ---
+  # Local tracking says $50 but API says $150 → use $150.
+  test "API position value used when higher than local tracking" do
+    watcher = build_watcher(max_position_value: 200.0, copy_size_mode: "fixed_usdc", copy_size_value: 200.0)
+
+    # API says position is $150 (e.g. manual trades outside copybot), no local trades exist
+    result = create_simple_trade(watcher: watcher, position_value: 150.0)
+
+    assert result.present?, "Trade should be created"
+    refute result.skipped?, "Trade should not be skipped"
+    # Remaining = $200 - $150 = $50. Trade wants $200 → resized to $50 / $0.50 = 100 shares
+    assert_equal 100.0, result.size.to_f
+  end
+
+  # --- Expired/failed trades don't count in local tracking ---
+  # Create a trade, mark it expired, then second trade should have full capacity.
+  test "expired trades excluded from local tracking" do
+    watcher = build_watcher(max_position_value: 200.0, copy_size_mode: "fixed_usdc", copy_size_value: 200.0)
+
+    # First trade goes through
+    first = create_simple_trade(watcher: watcher, position_value: 0.0)
+    refute first.skipped?, "First trade should not be skipped"
+
+    # Simulate order expiring
+    first.update!(status: :expired)
+
+    # Second trade — API returns $0, local tracking also $0 (expired trade excluded)
+    td2 = trade_data(transaction_hash: "0x#{SecureRandom.hex(32)}")
+    api_log2 = ApiRequestLog.create!(kind: "test", url: "https://example.com", content: {}, admin_user: @admin)
+    result = nil
+    stub_position_value(0.0) do
+      stub_clob_client do
+        result = SimpleTrade.create_from_trade_and_market_data(
+          api_request_log: api_log2,
+          trade_data: td2,
+          market_data: market_data,
+          copybot_watcher: watcher,
+          admin_user: @admin
+        )
+      end
+    end
+
+    assert result.present?, "Second trade should be created"
+    refute result.skipped?, "Second trade should not be skipped — expired trade doesn't count"
+    assert_equal 400.0, result.size.to_f  # Full $200 / $0.50 = 400 shares
+  end
+
+  # --- Different condition_id trades don't interfere ---
+  test "trades on different conditions dont affect each other" do
+    watcher = build_watcher(max_position_value: 200.0, copy_size_mode: "fixed_usdc", copy_size_value: 200.0)
+
+    # First trade on condition A
+    first = create_simple_trade(watcher: watcher, position_value: 0.0, md: market_data("conditionId" => "cond_A"))
+    refute first.skipped?, "First trade should not be skipped"
+
+    # Second trade on condition B — should have full capacity
+    td2 = trade_data(transaction_hash: "0x#{SecureRandom.hex(32)}")
+    api_log2 = ApiRequestLog.create!(kind: "test", url: "https://example.com", content: {}, admin_user: @admin)
+    result = nil
+    stub_position_value(0.0) do
+      stub_clob_client do
+        result = SimpleTrade.create_from_trade_and_market_data(
+          api_request_log: api_log2,
+          trade_data: td2,
+          market_data: market_data("conditionId" => "cond_B"),
+          copybot_watcher: watcher,
+          admin_user: @admin
+        )
+      end
+    end
+
+    assert result.present?, "Second trade should be created"
+    refute result.skipped?, "Second trade on different condition should not be affected"
+    assert_equal 400.0, result.size.to_f  # Full $200 / $0.50 = 400 shares
+  end
+
   # --- max_position_value is nil (no limit), large trade goes through ---
   # Expected: NOT skipped for max_position.
   test "no max position configured, trade not capped" do

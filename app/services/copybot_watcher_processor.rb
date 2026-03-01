@@ -187,8 +187,20 @@ class CopybotWatcherProcessor
       if max_position >= 1.0
         user_address = watcher.polymarket_account&.funder_address
         if user_address.present?
+          # Hybrid position check: query both external API and local records, use the higher value
           client = PolymarketClient.new
-          current_position_value = client.get_market_position_value(user_address, trade.condition_id, trade.outcome)
+          api_position_value = client.get_market_position_value(user_address, trade.condition_id, trade.outcome)
+
+          # Local tracking: sum active BUY trades for the same condition on this watcher
+          local_position_value = SimpleTrade
+            .where(copybot_watcher: watcher, condition_id: trade.condition_id, side: 'BUY')
+            .where(status: [:pending, :open, :filled, :partially_filled])
+            .sum("size * price")
+            .to_f
+            .round(2)
+
+          current_position_value = [api_position_value, local_position_value].max
+          Rails.logger.info("Watcher #{watcher.id}: max position check - api: $#{api_position_value.round(2)}, local: $#{local_position_value}, using: $#{current_position_value.round(2)}")
           remaining_capacity = (max_position - current_position_value).round(2)
 
           if remaining_capacity <= 0
