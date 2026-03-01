@@ -512,9 +512,9 @@ class SimpleTrade < ApplicationRecord
           client = PolymarketClient.new
           api_position_value = client.get_market_position_value(user_address, market_data["conditionId"], trade_data[:outcome])
 
-          # Local tracking: sum active BUY trades for the same condition on this watcher
+          # Local tracking: sum active BUY trades for the same condition+outcome on this watcher
           local_position_value = SimpleTrade
-            .where(copybot_watcher: copybot_watcher, condition_id: market_data["conditionId"], side: 'BUY')
+            .where(copybot_watcher: copybot_watcher, condition_id: market_data["conditionId"], side: 'BUY', clob_token_id: trade_data[:clob_token_id])
             .where(status: [:pending, :open, :filled, :partially_filled])
             .sum("size * price")
             .to_f

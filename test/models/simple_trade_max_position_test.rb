@@ -346,6 +346,37 @@ class SimpleTradeMaxPositionTest < ActiveSupport::TestCase
     assert_equal 400.0, result.size.to_f  # Full $200 / $0.50 = 400 shares
   end
 
+  # --- Trades on same condition but different outcomes don't interfere ---
+  # Max $200, first trade on "Yes" outcome fills $200.
+  # Second trade on "No" outcome (different clob_token_id) should have full capacity.
+  test "trades on same condition but different outcomes dont affect each other" do
+    watcher = build_watcher(max_position_value: 200.0, copy_size_mode: "fixed_usdc", copy_size_value: 200.0)
+
+    # First trade on "Yes" outcome (token_123)
+    first = create_simple_trade(watcher: watcher, position_value: 0.0)
+    refute first.skipped?, "First trade (Yes) should not be skipped"
+
+    # Second trade on "No" outcome — different clob_token_id
+    td2 = trade_data(transaction_hash: "0x#{SecureRandom.hex(32)}", clob_token_id: "token_456", outcome: "No")
+    api_log2 = ApiRequestLog.create!(kind: "test", url: "https://example.com", content: {}, admin_user: @admin)
+    result = nil
+    stub_position_value(0.0) do
+      stub_clob_client do
+        result = SimpleTrade.create_from_trade_and_market_data(
+          api_request_log: api_log2,
+          trade_data: td2,
+          market_data: market_data,
+          copybot_watcher: watcher,
+          admin_user: @admin
+        )
+      end
+    end
+
+    assert result.present?, "Second trade (No) should be created"
+    refute result.skipped?, "Second trade on different outcome should not be affected"
+    assert_equal 400.0, result.size.to_f  # Full $200 / $0.50 = 400 shares
+  end
+
   # --- max_position_value is nil (no limit), large trade goes through ---
   # Expected: NOT skipped for max_position.
   test "no max position configured, trade not capped" do
