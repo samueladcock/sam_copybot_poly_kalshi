@@ -28,7 +28,7 @@ class SimpleTrade < ApplicationRecord
     order_type == 'market'
   end
 
-  after_create :place_bet!, if: :pending?
+  after_create_commit :place_bet!, if: :pending?
   after_create_commit :enqueue_poll_if_needed
 
   # Check if order is in terminal state (no more polling needed)

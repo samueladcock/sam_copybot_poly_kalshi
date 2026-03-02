@@ -170,7 +170,11 @@ ActiveAdmin.register SimpleTrade do
         '-'
       end
     end
-    column :created_at
+    column :created_at do |trade|
+      span title: trade.created_at.strftime("%b %d, %Y %H:%M:%S %Z") do
+        text_node time_ago_in_words(trade.created_at) + " ago"
+      end
+    end
     actions
   end
 
