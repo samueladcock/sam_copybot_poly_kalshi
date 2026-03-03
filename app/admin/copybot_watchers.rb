@@ -4,6 +4,7 @@ ActiveAdmin.register CopybotWatcher do
   permit_params :polymarket_account_id,
                 :source_wallet_address,
                 :selected_wallet_id,
+                :execution_platform,
                 :order_execution_type,
                 :trade_type_filter,
                 :copy_size_mode,
@@ -28,6 +29,9 @@ ActiveAdmin.register CopybotWatcher do
     id_column
     column :polymarket_account
     column :source_wallet_address
+    column :execution_platform do |watcher|
+      status_tag watcher.execution_platform, class: watcher.platform_kalshi? ? 'warning' : 'ok'
+    end
     column :order_execution_type
     column :trade_type_filter
     column :copy_size_mode
@@ -51,6 +55,7 @@ ActiveAdmin.register CopybotWatcher do
   filter :source_wallet_address
   filter :trade_type_filter, as: :select, collection: CopybotWatcher.trade_type_filters.keys
   filter :copy_size_mode, as: :select, collection: CopybotWatcher.copy_size_modes.keys
+  filter :execution_platform, as: :select, collection: CopybotWatcher.execution_platforms.keys
   filter :enabled
   filter :created_at
 
@@ -70,6 +75,7 @@ ActiveAdmin.register CopybotWatcher do
         include_blank: true,
         label: 'Pick existing wallet'
       # f.input :source_wallet_address, hint: "paste a wallet address (0x...) to watch."
+      f.input :execution_platform, as: :select, collection: CopybotWatcher.execution_platforms.keys, include_blank: false, hint: "Which platform to execute trades on. Kalshi is prototype-only (trades will be logged but not executed)."
       f.input :order_execution_type, as: :select, collection: CopybotWatcher.order_execution_types.keys, include_blank: false, hint: "Market (FAK): fill immediately at price cap then cancel remainder. Limit (GTD): place order with expiry, wait for fill."
       f.input :trade_type_filter, as: :select, collection: CopybotWatcher.trade_type_filters.keys, include_blank: false, hint: "Maker/taker detection may be imperfect; choose cautiously."
       f.input :copy_size_mode, as: :select, collection: CopybotWatcher.copy_size_modes.keys, include_blank: false
@@ -94,6 +100,9 @@ ActiveAdmin.register CopybotWatcher do
       row :id
       row :polymarket_account
       row :source_wallet_address
+      row :execution_platform do |watcher|
+        status_tag watcher.execution_platform, class: watcher.platform_kalshi? ? 'warning' : 'ok'
+      end
       row :order_execution_type
       row :trade_type_filter
       row :copy_size_mode

@@ -81,6 +81,15 @@ ActiveAdmin.register SimpleTrade do
         else ''
       end
     end
+    column :platform do |trade|
+      if trade.copybot_watcher&.execution_platform
+        label = trade.copybot_watcher.execution_platform
+        css = trade.copybot_watcher.platform_kalshi? ? 'warning' : 'ok'
+        status_tag label, class: css
+      else
+        '-'
+      end
+    end
     column :order_type do |trade|
       if trade.order_type.present?
         trade.order_type == 'market' ? status_tag('MARKET', class: 'warning') : status_tag('LIMIT', class: 'ok')

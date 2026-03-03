@@ -240,6 +240,13 @@ class SimpleTrade < ApplicationRecord
       return
     end
 
+    # Prototype: Kalshi trades are logged but not executed yet
+    if copybot_watcher.platform_kalshi?
+      update!(status: :skipped, error: "Kalshi execution not yet implemented (prototype: mapping only)")
+      Rails.logger.info("SimpleTrade ##{id}: Skipped — Kalshi execution platform (prototype)")
+      return
+    end
+
     account = copybot_watcher.polymarket_account
     client = PolymarketClobClient.new(account: account)
 
@@ -646,7 +653,7 @@ class SimpleTrade < ApplicationRecord
   end
 
   # Compute size from watcher settings (same logic as CopybotWatcherProcessor)
-  MINIMUM_SHARES = 5.0
+  MINIMUM_SHARES = 1.0
 
   def self.compute_size(watcher, source_shares, price, side)
     computed = case watcher.copy_size_mode

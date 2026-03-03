@@ -67,8 +67,8 @@ class ApiRequestLog < ApplicationRecord
     extract_trade_data
   end
 
-  def extract_market_data!
-    trade_data = extract_trade_data!
+  def extract_market_data!(trade_data = nil)
+    trade_data ||= extract_trade_data!
     return nil unless trade_data
 
     extract_market_data = ::Polymarket::Market.new(debug: true).find_market_by_token_id(trade_data[:clob_token_id])

@@ -19,6 +19,11 @@ class CopybotWatcher < ApplicationRecord
     market: 'market'
   }, _prefix: :order_execution
 
+  enum execution_platform: {
+    polymarket: 'polymarket',
+    kalshi: 'kalshi'
+  }, _prefix: :platform
+
   before_validation :normalize_addresses
 
   # validates :polymarket_account_id, presence: true, uniqueness: true

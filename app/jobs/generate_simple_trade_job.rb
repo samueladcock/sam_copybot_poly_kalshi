@@ -13,7 +13,7 @@ class GenerateSimpleTradeJob < ApplicationJob
     trade_data = log.extract_trade_data!
     return unless trade_data
 
-    market_data_array = log.extract_market_data!
+    market_data_array = log.extract_market_data!(trade_data)
     return unless market_data_array&.any?
 
     market_data = market_data_array.first
@@ -25,7 +25,7 @@ class GenerateSimpleTradeJob < ApplicationJob
       watcher_addr = watcher.source_wallet_address.to_s.downcase
       next unless watcher_addr == trade_addr
 
-      SimpleTrade.create_from_trade_and_market_data(
+      simple_trade = SimpleTrade.create_from_trade_and_market_data(
         api_request_log: log,
         trade_data: trade_data,
         market_data: market_data,
@@ -33,6 +33,11 @@ class GenerateSimpleTradeJob < ApplicationJob
         admin_user: log.admin_user
       )
       created_count += 1
+
+      # Only run Kalshi mapping for Kalshi-targeted watchers
+      if simple_trade&.persisted? && watcher.platform_kalshi?
+        KalshiMappingJob.perform_later(simple_trade.id, market_data.to_json)
+      end
     end
 
     if created_count.zero?
