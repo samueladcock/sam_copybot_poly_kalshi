@@ -1,104 +1,5 @@
 module Kalshi
   class TickerParser
-    # League-specific team code maps. Keyed by league, then by Kalshi's 3-letter code.
-    # Some codes overlap across leagues (DAL, DET, MIN, etc.) so we must be league-aware.
-    TEAMS_BY_LEAGUE = {
-      "nba" => {
-        "ATL" => ["Atlanta Hawks", "Hawks"],
-        "BOS" => ["Boston Celtics", "Celtics"],
-        "BKN" => ["Brooklyn Nets", "Nets"],
-        "CHA" => ["Charlotte Hornets", "Hornets"],
-        "CHI" => ["Chicago Bulls", "Bulls"],
-        "CLE" => ["Cleveland Cavaliers", "Cavaliers", "Cavs"],
-        "DAL" => ["Dallas Mavericks", "Mavericks", "Mavs"],
-        "DEN" => ["Denver Nuggets", "Nuggets"],
-        "DET" => ["Detroit Pistons", "Pistons"],
-        "GSW" => ["Golden State Warriors", "Warriors"],
-        "HOU" => ["Houston Rockets", "Rockets"],
-        "IND" => ["Indiana Pacers", "Pacers"],
-        "LAC" => ["Los Angeles Clippers", "Clippers", "LA Clippers"],
-        "LAL" => ["Los Angeles Lakers", "Lakers", "LA Lakers"],
-        "MEM" => ["Memphis Grizzlies", "Grizzlies"],
-        "MIA" => ["Miami Heat", "Heat"],
-        "MIL" => ["Milwaukee Bucks", "Bucks"],
-        "MIN" => ["Minnesota Timberwolves", "Timberwolves", "Wolves"],
-        "NOP" => ["New Orleans Pelicans", "Pelicans"],
-        "NYK" => ["New York Knicks", "Knicks"],
-        "OKC" => ["Oklahoma City Thunder", "Thunder"],
-        "ORL" => ["Orlando Magic", "Magic"],
-        "PHI" => ["Philadelphia 76ers", "76ers", "Sixers"],
-        "PHX" => ["Phoenix Suns", "Suns"],
-        "POR" => ["Portland Trail Blazers", "Trail Blazers", "Blazers"],
-        "SAC" => ["Sacramento Kings", "Kings"],
-        "SAS" => ["San Antonio Spurs", "Spurs"],
-        "TOR" => ["Toronto Raptors", "Raptors"],
-        "UTA" => ["Utah Jazz", "Jazz"],
-        "WAS" => ["Washington Wizards", "Wizards"],
-      },
-      "nfl" => {
-        "ARI" => ["Arizona Cardinals", "Cardinals"],
-        "BAL" => ["Baltimore Ravens", "Ravens"],
-        "BUF" => ["Buffalo Bills", "Bills"],
-        "CAR" => ["Carolina Panthers", "Panthers"],
-        "CIN" => ["Cincinnati Bengals", "Bengals"],
-        "DAL" => ["Dallas Cowboys", "Cowboys"],
-        "DET" => ["Detroit Lions", "Lions"],
-        "GBP" => ["Green Bay Packers", "Packers"],
-        "HOU" => ["Houston Texans", "Texans"],
-        "IND" => ["Indianapolis Colts", "Colts"],
-        "JAX" => ["Jacksonville Jaguars", "Jaguars"],
-        "KCC" => ["Kansas City Chiefs", "Chiefs"],
-        "LVR" => ["Las Vegas Raiders", "Raiders"],
-        "LAR" => ["Los Angeles Rams", "Rams", "LA Rams"],
-        "MIA" => ["Miami Dolphins", "Dolphins"],
-        "MIN" => ["Minnesota Vikings", "Vikings"],
-        "NEP" => ["New England Patriots", "Patriots", "Pats"],
-        "NOS" => ["New Orleans Saints", "Saints"],
-        "NYG" => ["New York Giants", "Giants"],
-        "NYJ" => ["New York Jets", "Jets"],
-        "PHI" => ["Philadelphia Eagles", "Eagles"],
-        "PIT" => ["Pittsburgh Steelers", "Steelers"],
-        "SFN" => ["San Francisco 49ers", "49ers", "Niners"],
-        "SEA" => ["Seattle Seahawks", "Seahawks"],
-        "TBB" => ["Tampa Bay Buccaneers", "Buccaneers", "Bucs"],
-        "TEN" => ["Tennessee Titans", "Titans"],
-        "WAS" => ["Washington Commanders", "Commanders"],
-      },
-      "nhl" => {
-        "ANA" => ["Anaheim Ducks", "Ducks"],
-        "BOS" => ["Boston Bruins", "Bruins"],
-        "BUF" => ["Buffalo Sabres", "Sabres"],
-        "CGY" => ["Calgary Flames", "Flames"],
-        "CAR" => ["Carolina Hurricanes", "Hurricanes"],
-        "CHI" => ["Chicago Blackhawks", "Blackhawks"],
-        "COL" => ["Colorado Avalanche", "Avalanche"],
-        "CBJ" => ["Columbus Blue Jackets", "Blue Jackets"],
-        "DAL" => ["Dallas Stars", "Stars"],
-        "DET" => ["Detroit Red Wings", "Red Wings"],
-        "EDM" => ["Edmonton Oilers", "Oilers"],
-        "FLA" => ["Florida Panthers", "Panthers"],
-        "LAK" => ["Los Angeles Kings", "Kings"],
-        "MIN" => ["Minnesota Wild", "Wild"],
-        "MTL" => ["Montreal Canadiens", "Canadiens", "Habs"],
-        "NSH" => ["Nashville Predators", "Predators", "Preds"],
-        "NJD" => ["New Jersey Devils", "Devils"],
-        "NYI" => ["New York Islanders", "Islanders"],
-        "NYR" => ["New York Rangers", "Rangers"],
-        "OTT" => ["Ottawa Senators", "Senators"],
-        "PHI" => ["Philadelphia Flyers", "Flyers"],
-        "PIT" => ["Pittsburgh Penguins", "Penguins"],
-        "SJS" => ["San Jose Sharks", "Sharks"],
-        "SEA" => ["Seattle Kraken", "Kraken"],
-        "STL" => ["St. Louis Blues", "Blues"],
-        "TBL" => ["Tampa Bay Lightning", "Lightning"],
-        "TOR" => ["Toronto Maple Leafs", "Maple Leafs", "Leafs"],
-        "VAN" => ["Vancouver Canucks", "Canucks"],
-        "VGK" => ["Vegas Golden Knights", "Golden Knights"],
-        "WPG" => ["Winnipeg Jets", "Jets"],
-        "WSH" => ["Washington Capitals", "Capitals", "Caps"],
-      },
-    }.freeze
-
     # Series prefix → league mapping
     SERIES_LEAGUE = {
       "KXNBA" => "nba", "KXNFL" => "nfl", "KXNHL" => "nhl", "KXMLB" => "mlb",
@@ -130,26 +31,15 @@ module Kalshi
 
       result = { series: series, raw_ticker: ticker }
 
-      # Parse date + optional teams from second segment
-      date_info = parse_date_and_teams(date_and_teams_part)
-      result.merge!(date_info) if date_info
-
-      # Parse strike/outcome from remaining segments
+      # Parse strike/outcome first — the outcome is needed to disambiguate team codes
       strike_info = parse_strike(strike_str, series)
       result.merge!(strike_info) if strike_info
 
-      result
-    end
+      # Parse date + optional teams from second segment
+      date_info = parse_date_and_teams(date_and_teams_part, outcome_hint: result[:outcome])
+      result.merge!(date_info) if date_info
 
-    # Get all known name variants for a team code, optionally scoped to a league.
-    # If league is nil, returns names from all leagues for that code.
-    def team_names(code, league: nil)
-      code = code.to_s.upcase
-      if league
-        TEAMS_BY_LEAGUE.dig(league.to_s.downcase, code) || []
-      else
-        TEAMS_BY_LEAGUE.values.flat_map { |teams| teams[code] || [] }.uniq
-      end
+      result
     end
 
     # Determine which league a series belongs to
@@ -163,8 +53,9 @@ module Kalshi
     private
 
     # Parse "26MAR03PHXSAC" → { date: Date, teams: ["PHX", "SAC"] }
+    # Or    "26MAR03TBMIN"  → { date: Date, teams: ["TB", "MIN"] }  (2+3 letter codes)
     # Or    "25FEB28"        → { date: Date }
-    def parse_date_and_teams(str)
+    def parse_date_and_teams(str, outcome_hint: nil)
       return nil unless str.present?
 
       # Match: 2-digit year, 3-letter month, 2-digit day, optional hour, optional team codes
@@ -189,13 +80,42 @@ module Kalshi
         return nil
       end
 
-      # Extract team codes (3 letters each) from remaining string
-      if team_str.present? && team_str.length >= 6
-        teams = team_str.scan(/[A-Z]{3}/)
-        result[:teams] = teams if teams.length >= 2
+      # Extract team codes from remaining string.
+      # Standard format: two 3-letter codes (e.g., "PHXSAC" → ["PHX","SAC"]).
+      # Some sports use 2-letter codes (e.g., "TBMIN" → ["TB","MIN"]).
+      # For 4-5 char strings, use the outcome hint to find the correct split.
+      if team_str.present?
+        if team_str.length >= 6
+          teams = team_str.scan(/[A-Z]{3}/)
+          result[:teams] = teams if teams.length >= 2
+        elsif team_str.length >= 4
+          result[:teams] = split_team_codes(team_str, outcome_hint)
+        end
       end
 
       result
+    end
+
+    # Split a concatenated team string (4-5 chars) into two team codes.
+    # Uses the outcome hint (from ticker's 3rd segment) to pick the correct split
+    # when ambiguous — e.g., "TBMIN" with outcome "TB" → ["TB","MIN"].
+    def split_team_codes(team_str, outcome_hint)
+      candidates = []
+      [2, 3].each do |split|
+        t1, t2 = team_str[0...split], team_str[split..]
+        candidates << [t1, t2] if t1.length.between?(2, 3) && t2.length.between?(2, 3)
+      end
+
+      return nil if candidates.empty?
+      return candidates.first if candidates.length == 1
+
+      # Disambiguate: pick the split where the outcome matches one of the codes
+      if outcome_hint
+        match = candidates.find { |t1, t2| t1 == outcome_hint || t2 == outcome_hint }
+        return match if match
+      end
+
+      candidates.first
     end
 
     # Parse strike/outcome portion of the ticker

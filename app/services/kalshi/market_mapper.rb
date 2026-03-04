@@ -1,27 +1,13 @@
 module Kalshi
   class MarketMapper
-    # Layer 1: Static series mapping
-    # Maps Kalshi series prefixes to Polymarket search criteria
-    SERIES_MAP = {
-      # NBA
-      "KXNBAGAME"   => { poly_series: "nba", sport: "nba", type: :game_winner },
-      "KXNBASPREAD" => { poly_series: "nba", sport: "nba", type: :spread },
-      "KXNBATOTAL"  => { poly_series: "nba", sport: "nba", type: :total },
-      "KXNBAPTS"    => { poly_series: "nba", sport: "nba", type: :player_points },
-      # NFL
-      "KXNFLGAME"   => { poly_series: "nfl", sport: "nfl", type: :game_winner },
-      "KXNFLSPREAD" => { poly_series: "nfl", sport: "nfl", type: :spread },
-      "KXNFLTOTAL"  => { poly_series: "nfl", sport: "nfl", type: :total },
-      # NHL
-      "KXNHLGAME"   => { poly_series: "nhl", sport: "nhl", type: :game_winner },
-      "KXNHLSPREAD" => { poly_series: "nhl", sport: "nhl", type: :spread },
-      "KXNHLTOTAL"  => { poly_series: "nhl", sport: "nhl", type: :total },
-      # MLB
-      "KXMLBGAME"   => { poly_series: "mlb", sport: "mlb", type: :game_winner },
-      # Crypto
-      "KXBTC"       => { poly_category: "Crypto", search: "bitcoin", type: :crypto_price },
-      "KXETH"       => { poly_category: "Crypto", search: "ethereum", type: :crypto_price },
-      "KXSOL"       => { poly_category: "Crypto", search: "solana", type: :crypto_price },
+    # Maps known sport slug prefixes to Kalshi series prefixes for direct resolution.
+    # Unknown prefixes fall through to dynamic discovery, which still benefits from
+    # structural slug matching (team codes + date) when the slug follows the pattern.
+    SPORT_PREFIX = {
+      "nba" => "KXNBA",
+      "nfl" => "KXNFL",
+      "nhl" => "KXNHL",
+      "mlb" => "KXMLB",
     }.freeze
 
     def initialize(debug: false)
@@ -60,15 +46,14 @@ module Kalshi
       poly_category = market_data["category"] || ""
       poly_slug = market_data["eventSlug"] || market_data["event_slug"] || market_data["slug"] || ""
       poly_end_date = parse_date_safe(market_data["endDate"] || market_data["gameStartTime"])
-      poly_outcome = resolve_traded_outcome(market_data, trade_data)
 
       log_debug("Attempting to map Polymarket market: #{poly_title}")
-      log_debug("  Category: #{poly_category}, Slug: #{poly_slug}, End date: #{poly_end_date}, Outcome: #{poly_outcome.inspect}")
+      log_debug("  Category: #{poly_category}, Slug: #{poly_slug}, End date: #{poly_end_date}")
 
       # Step 1: Determine which Kalshi series to search
-      series_info = find_series_for_polymarket(poly_title, poly_category, poly_slug)
+      series_info = resolve_series(poly_title, poly_slug)
 
-      # Fallback: dynamic series discovery when SERIES_MAP has no match
+      # Fallback: dynamic series discovery
       unless series_info
         log_debug("  No static series mapping found, trying dynamic discovery...")
         series_info = discover_series(poly_slug, poly_title)
@@ -82,31 +67,54 @@ module Kalshi
 
       log_debug("  Matched to Kalshi series: #{series_info[:series_tickers].join(', ')} (type: #{series_info[:type]})")
 
-      # Step 2: Fetch candidate Kalshi markets from matched series
-      candidates = fetch_candidates(series_info[:series_tickers])
-      result[:candidate_count] = candidates.length
+      # Step 2+3: Match based on market type
+      # Sports paths try ticker-based matching first, then event-based text matching as fallback.
+      match = nil
 
-      if candidates.empty?
-        result[:error] = "No active Kalshi markets found for series #{series_info[:series_tickers].join(', ')}"
-        log_debug("  #{result[:error]}")
-        return finalize_result(result, start_time)
+      case series_info[:type]
+      when :game_winner, :spread, :total
+        candidates = fetch_candidates(series_info[:series_tickers])
+        result[:candidate_count] = candidates.length
+        if candidates.any?
+          log_debug("  Found #{candidates.length} candidate Kalshi markets")
+          match = match_sports_market(candidates, poly_title, poly_end_date, series_info, poly_slug, market_data, trade_data)
+        end
+        unless match
+          log_debug("  Ticker-based match failed, trying event-based text matching...")
+          match = match_via_events(series_info, poly_title, poly_end_date, market_data, trade_data, poly_slug)
+        end
+      when :crypto_price
+        candidates = fetch_candidates(series_info[:series_tickers])
+        result[:candidate_count] = candidates.length
+        if candidates.any?
+          log_debug("  Found #{candidates.length} candidate Kalshi markets")
+          match = match_crypto_market(candidates, poly_title, poly_end_date, series_info)
+        end
+      when :dynamic
+        if parse_team_codes_from_slug(poly_slug).length >= 2
+          candidates = fetch_candidates(series_info[:series_tickers])
+          result[:candidate_count] = candidates.length
+          if candidates.any?
+            log_debug("  Found #{candidates.length} candidate Kalshi markets")
+            match = match_sports_market(candidates, poly_title, poly_end_date, series_info, poly_slug, market_data, trade_data)
+          end
+          unless match
+            log_debug("  Ticker-based match failed, trying event-based text matching...")
+            match = match_via_events(series_info, poly_title, poly_end_date, market_data, trade_data, poly_slug)
+          end
+        end
+        unless match
+          candidates ||= fetch_candidates(series_info[:series_tickers])
+          result[:candidate_count] = candidates.length
+          if candidates.any?
+            log_debug("  Found #{candidates.length} candidate Kalshi markets")
+            match = match_dynamic(candidates, poly_title, poly_end_date, poly_slug)
+          end
+        end
       end
 
-      log_debug("  Found #{candidates.length} candidate Kalshi markets")
-
-      # Step 3: Apply Layer 2 structured matching
-      match = case series_info[:type]
-              when :game_winner, :spread, :total
-                match_sports_market(candidates, poly_title, poly_end_date, series_info, poly_slug, poly_outcome)
-              when :crypto_price
-                match_crypto_market(candidates, poly_title, poly_end_date, series_info)
-              when :dynamic
-                match_dynamic(candidates, poly_title, poly_end_date, poly_slug)
-              else
-                nil
-              end
-
       if match
+        result[:candidate_count] = match.delete(:candidate_count) if match[:candidate_count]
         result[:matched] = true
         result[:kalshi_ticker] = match[:ticker]
         result[:kalshi_event_ticker] = match[:event_ticker]
@@ -115,7 +123,7 @@ module Kalshi
         result[:confidence] = match[:confidence]
         log_debug("  MATCH FOUND: #{match[:ticker]} (#{match[:method]}, confidence: #{match[:confidence]})")
       else
-        result[:error] = "No matching Kalshi market found among #{candidates.length} candidates"
+        result[:error] = "No matching Kalshi market found for series #{series_info[:series_tickers].join(', ')}"
         log_debug("  #{result[:error]}")
       end
 
@@ -129,11 +137,82 @@ module Kalshi
 
     private
 
+    # Layer 1: Resolve which Kalshi series to search.
+    #
+    # Structured slugs: slug prefix → KX{PREFIX} + market type suffix.
+    #   Known prefixes (SPORT_PREFIX) get direct mapping.
+    #   Unknown prefixes with team codes construct KX{PREFIX}GAME automatically
+    #   (matches Kalshi's naming convention: KXLOLGAME, KXCS2GAME, etc.)
+    # Crypto: title keyword detection → KX series ticker.
+    def resolve_series(poly_title, poly_slug)
+      slug_parts = poly_slug.to_s.downcase.split("-")
+      slug_prefix = slug_parts.first.to_s
+      title_lower = poly_title.downcase
+
+      # Known sports: slug prefix → Kalshi series prefix + inferred market type
+      if SPORT_PREFIX.key?(slug_prefix)
+        prefix = SPORT_PREFIX[slug_prefix]
+        market_type = infer_market_type(poly_title)
+        suffix = case market_type
+                 when :spread then "SPREAD"
+                 when :total  then "TOTAL"
+                 else              "GAME"
+                 end
+
+        return {
+          series_tickers: ["#{prefix}#{suffix}"],
+          type: market_type,
+          info: { sport: slug_prefix }
+        }
+      end
+
+      # Any structured slug with team codes: construct series ticker from slug prefix.
+      # e.g., slug "lol-jdg-blg-2026-03-04" → series "KXLOLGAME"
+      if parse_team_codes_from_slug(poly_slug).length >= 2
+        prefix = "KX#{slug_prefix.upcase}"
+        market_type = infer_market_type(poly_title)
+        suffix = case market_type
+                 when :spread then "SPREAD"
+                 when :total  then "TOTAL"
+                 else              "GAME"
+                 end
+
+        return {
+          series_tickers: ["#{prefix}#{suffix}"],
+          type: market_type,
+          info: { sport: slug_prefix }
+        }
+      end
+
+      # Crypto: title keyword detection
+      crypto_map = { "bitcoin" => "KXBTC", "ethereum" => "KXETH", "solana" => "KXSOL" }
+      crypto_map.each do |keyword, ticker|
+        if title_lower.include?(keyword)
+          return {
+            series_tickers: [ticker],
+            type: :crypto_price,
+            info: { search: keyword }
+          }
+        end
+      end
+
+      nil
+    end
+
+    # Infer the market type from a Polymarket title using structural signals.
+    # Returns :spread, :total, or :game_winner.
+    def infer_market_type(title)
+      lower = title.downcase
+      return :spread if lower.match?(/\b(spread|by\s+more\s+than|margin)\b/)
+      return :total  if lower.match?(/\b(over\/under|total\s+points|over\s+\d|under\s+\d)\b/)
+      :game_winner
+    end
+
     # Dynamic series discovery fallback for Layer 1.
     # Fetches the full Kalshi series list (cached 1 hour), then fuzzy-matches
     # using the slug's first keyword and Polymarket title words.
     #
-    # Returns the same shape as find_series_for_polymarket, or nil if nothing scores.
+    # Returns the same shape as resolve_series, or nil if nothing scores.
     def discover_series(poly_slug, poly_title)
       all_series = fetch_all_series_cached
 
@@ -266,61 +345,6 @@ module Kalshi
       best_match
     end
 
-    # Layer 1: Find which Kalshi series to search based on Polymarket data
-    def find_series_for_polymarket(poly_title, poly_category, poly_slug = "")
-      title_lower = poly_title.downcase
-      category_lower = poly_category.downcase
-      slug_lower = poly_slug.downcase
-
-      matched_entries = []
-
-      SERIES_MAP.each do |series_ticker, info|
-        score = 0
-
-        # Match by Polymarket series/category
-        if info[:poly_series] && category_lower.include?(info[:poly_series])
-          score += 2
-        end
-
-        if info[:poly_category] && category_lower.include?(info[:poly_category].downcase)
-          score += 2
-        end
-
-        # Match by search keyword in title
-        if info[:search] && title_lower.include?(info[:search].downcase)
-          score += 3
-        end
-
-        # Match by event slug prefix (e.g. "nba-hou-was-2026-03-02" starts with "nba")
-        if info[:poly_series] && slug_lower.start_with?(info[:poly_series])
-          score += 2
-        end
-
-        # Sport-specific: check for sport name in title or category
-        if info[:sport]
-          sport_lower = info[:sport].downcase
-          score += 1 if title_lower.include?(sport_lower) || category_lower.include?(sport_lower) || slug_lower.start_with?(sport_lower)
-        end
-
-        matched_entries << { series_ticker: series_ticker, info: info, score: score } if score > 0
-      end
-
-      return nil if matched_entries.empty?
-
-      # Group by type and return the best matches
-      best = matched_entries.max_by { |e| e[:score] }
-      type = best[:info][:type]
-
-      # Collect all series tickers for the same type (e.g., KXNBAGAME for game_winner)
-      same_type = matched_entries.select { |e| e[:info][:type] == type }
-
-      {
-        series_tickers: same_type.map { |e| e[:series_ticker] },
-        type: type,
-        info: best[:info]
-      }
-    end
-
     # Fetch active Kalshi markets for given series tickers
     def fetch_candidates(series_tickers)
       all_markets = []
@@ -337,31 +361,26 @@ module Kalshi
       []
     end
 
-    # Layer 2: Sports matching
+    # Layer 2: Sports matching using slug team codes vs parsed Kalshi ticker codes.
     #
-    # When slug team codes are available (e.g., "nba-hou-was-2026-03-02" → HOU, WAS),
-    # pre-filter candidates to only those matching BOTH teams. Combined with date
-    # matching this typically narrows to exactly 1 candidate.
+    # Matching relies on:
+    #   1. Slug team codes — e.g., slug "nba-hou-was-2026-03-02" → ["HOU","WAS"]
+    #      Both codes must appear in the Kalshi ticker's parsed teams.
+    #   2. Date matching — parsed date from Kalshi ticker vs Polymarket end date.
+    #   3. Spread/total value matching — numeric values from title vs ticker.
     #
-    # Fallback to title/subtitle/team-code matching when slug is unavailable.
-    #
-    # Combined with date matching and type-specific matching (spread/total values).
-    def match_sports_market(candidates, poly_title, poly_end_date, series_info, poly_slug = "", poly_outcome = nil)
+    # Falls through to event-based text matching (match_via_events) when this fails.
+    def match_sports_market(candidates, poly_title, poly_end_date, series_info, poly_slug = "", market_data = {}, trade_data = {})
       poly_lower = poly_title.downcase
       slug_team_codes = parse_team_codes_from_slug(poly_slug)
 
-      # Resolve the traded outcome to a Kalshi team code (e.g., "Rockets" → "HOU")
-      outcome_team_code = resolve_outcome_to_team_code(poly_outcome, series_info)
-      log_debug("  Outcome team code: #{outcome_team_code.inspect} (from outcome: #{poly_outcome.inspect})") if outcome_team_code
-
       # Pre-filter: when we have slug team codes, only consider candidates matching BOTH teams.
-      # This is the strongest signal and typically narrows to 1-2 candidates (same matchup, different dates).
       if slug_team_codes.length >= 2
         slug_filtered = candidates.select do |market|
           parsed = @parser.parse(market["ticker"])
           next false unless parsed&.dig(:teams)&.length&.>=(2)
           kalshi_teams = parsed[:teams].map(&:upcase)
-          slug_team_codes.all? { |code| kalshi_teams.include?(code) }
+          slug_team_codes.all? { |code| kalshi_teams.any? { |kt| team_code_matches?(code, kt) } }
         end
 
         if slug_filtered.any?
@@ -373,19 +392,22 @@ module Kalshi
       end
 
       # Outcome filter: for game_winner markets, narrow to the contract for the traded team.
-      # e.g., if Polymarket traded "Rockets" (HOU), only consider KXNBAGAME-...-HOU, not -WAS.
-      if outcome_team_code && series_info[:type] == :game_winner
-        outcome_filtered = candidates.select do |market|
-          parsed = @parser.parse(market["ticker"])
-          next false unless parsed&.dig(:outcome)
-          parsed[:outcome].upcase == outcome_team_code
-        end
+      if series_info[:type] == :game_winner
+        outcome_code = resolve_traded_team_code(market_data, trade_data, slug_team_codes)
+        if outcome_code
+          log_debug("  Outcome team code: #{outcome_code} (positional match from clob_token_id)")
+          outcome_filtered = candidates.select do |market|
+            parsed = @parser.parse(market["ticker"])
+            next false unless parsed&.dig(:outcome)
+            team_code_matches?(outcome_code, parsed[:outcome].upcase)
+          end
 
-        if outcome_filtered.any?
-          log_debug("  Outcome filter: #{outcome_filtered.length} candidates match outcome #{outcome_team_code} (from #{candidates.length})")
-          candidates = outcome_filtered
-        else
-          log_debug("  Outcome filter: no candidates match outcome #{outcome_team_code}, falling back to #{candidates.length}")
+          if outcome_filtered.any?
+            log_debug("  Outcome filter: #{outcome_filtered.length} candidates match outcome #{outcome_code} (from #{candidates.length})")
+            candidates = outcome_filtered
+          else
+            log_debug("  Outcome filter: no candidates match outcome #{outcome_code}, falling back to #{candidates.length}")
+          end
         end
       end
 
@@ -401,26 +423,48 @@ module Kalshi
         next unless parsed
 
         score = 0.0
-        method_used = nil
 
-        # --- Team matching (slug codes first, then title fields, then hardcoded map) ---
-        team_score, team_method = score_team_match(market, parsed, poly_lower, series_info, slug_team_codes)
-        next unless team_score > 0
-        score += team_score
-        method_used = team_method
+        # --- Team matching: slug codes when available ---
+        slug_codes_matched = false
+        if slug_team_codes.length >= 2 && parsed[:teams]&.length&.>=(2)
+          kalshi_teams = parsed[:teams].map(&:upcase)
+          matched = slug_team_codes.count { |code| kalshi_teams.any? { |kt| team_code_matches?(code, kt) } }
+          if matched >= 2
+            score += 0.6
+            slug_codes_matched = true
+          end
+        end
+
+        # --- Title overlap: disambiguates when slug codes use different abbreviations ---
+        unless slug_codes_matched
+          kalshi_title_lower = (market["title"] || "").downcase
+          poly_words = poly_lower.gsub(/[^a-z0-9\s]/, " ").split.reject { |w| w.length < 3 }.uniq
+          kalshi_words = kalshi_title_lower.gsub(/[^a-z0-9\s]/, " ").split.reject { |w| w.length < 3 }.uniq
+          common = poly_words & kalshi_words
+          if poly_words.any?
+            score += (common.length.to_f / poly_words.length) * 0.4
+          end
+
+          kalshi_sub = (market["yes_sub_title"] || "").downcase.strip
+          if kalshi_sub.present? && kalshi_sub.length >= 3 && poly_lower.include?(kalshi_sub)
+            score += 0.2
+          end
+        end
 
         # --- Date matching ---
         if poly_end_date && parsed[:date]
           date_diff = (parsed[:date] - poly_end_date).abs
           if date_diff == 0
             score += 0.3
-          elsif date_diff <= 1
-            score += 0.15  # Adjacent day (timezone differences)
+          elsif date_diff <= 1 && slug_codes_matched
+            score += 0.15
           else
-            next  # Date too far off, skip
+            next
           end
+        elsif slug_codes_matched
+          score += 0.1
         else
-          score += 0.1  # No date to compare, give partial credit
+          next
         end
 
         # --- Type-specific matching ---
@@ -430,7 +474,7 @@ module Kalshi
             if (poly_spread - parsed[:spread]).abs < 0.5
               score += 0.3
             else
-              next  # Spread doesn't match
+              next
             end
           else
             score += 0.1
@@ -440,7 +484,7 @@ module Kalshi
             if (poly_total - parsed[:total]).abs < 0.5
               score += 0.3
             else
-              next  # Total doesn't match
+              next
             end
           else
             score += 0.1
@@ -449,13 +493,15 @@ module Kalshi
           score += 0.2
         end
 
+        method = slug_codes_matched ? "slug_team_codes" : "date_match"
+
         if score > best_score
           best_score = score
           best_match = {
             ticker: market["ticker"],
             event_ticker: market["event_ticker"],
             title: [market["title"], market["yes_sub_title"], market["no_sub_title"]].compact.uniq.join(" — "),
-            method: method_used,
+            method: method,
             confidence: [score, 1.0].min
           }
         end
@@ -464,135 +510,204 @@ module Kalshi
       best_match
     end
 
-    # Score team matching for a Kalshi market against a Polymarket title.
-    # Returns [score, method_name] or [0, nil] if no match.
+    # Fetch Kalshi events with nested markets for given series tickers.
+    def fetch_events_with_markets(series_tickers)
+      all_events = []
+
+      series_tickers.each do |series_ticker|
+        response = @client.get_events(series_ticker: series_ticker, status: "open", with_nested_markets: true)
+        events = response["events"] || []
+        all_events.concat(events)
+      end
+
+      all_events
+    rescue => e
+      Rails.logger.error("Kalshi::MarketMapper error fetching events: #{e.message}")
+      []
+    end
+
+    # Phase 1: Match a Kalshi event against Polymarket data using text similarity + date proximity.
     #
-    # Priority:
-    #   0. Slug team codes — e.g., slug "nba-hou-was-2026-03-02" → ["HOU","WAS"]
-    #      Both codes must appear in the Kalshi ticker's parsed teams.
-    #   1. Kalshi title field — e.g., "Phoenix at Sacramento Winner?"
-    #      Expands city names to include team name variants (Phoenix → Suns, etc.)
-    #   2. Kalshi yes_sub_title / no_sub_title — e.g., "Sacramento" / "Phoenix"
-    #      Same expansion logic.
-    #   3. Hardcoded team code map — fallback using ticker-parsed team codes
-    def score_team_match(kalshi_market, parsed, poly_lower, series_info, slug_team_codes = [])
-      league = series_info.dig(:info, :sport)
+    # Scores each event on:
+    #   - Title word overlap (up to 0.45): normalized overlap between Kalshi title+sub_title
+    #     and Poly question+groupItemTitle
+    #   - Date match — same day (0.35), adjacent day (0.15), >1 day (skip)
+    #
+    # Returns { event:, confidence: } for the best match above 0.45 threshold, or nil.
+    def match_event(events, poly_title, poly_end_date, market_data)
+      poly_text = [
+        poly_title,
+        market_data["groupItemTitle"]
+      ].compact.join(" ").downcase
+      poly_words = poly_text.gsub(/[^a-z0-9\s]/, " ").split.reject { |w| w.length < 2 }.uniq
 
-      # --- Attempt 0: Match using team codes from Polymarket slug ---
-      # Slug codes (e.g., ["HOU","WAS"]) are the strongest signal because they come
-      # directly from Polymarket's structured slug, not from fuzzy title text.
-      if slug_team_codes.length >= 2 && parsed[:teams]&.length&.>=(2)
-        kalshi_teams = parsed[:teams].map(&:upcase)
-        slug_matched = slug_team_codes.count { |code| kalshi_teams.include?(code) }
-        if slug_matched >= 2
-          log_debug("    Slug team code match: #{slug_team_codes.inspect} ↔ #{kalshi_teams.inspect}")
-          return [0.6, "slug_team_codes"]
+      best_event = nil
+      best_score = 0.0
+
+      events.each do |event|
+        score = 0.0
+
+        # Title word overlap
+        event_text = [event["title"], event["sub_title"]].compact.join(" ").downcase
+        event_words = event_text.gsub(/[^a-z0-9\s]/, " ").split.reject { |w| w.length < 2 }.uniq
+
+        if poly_words.any? && event_words.any?
+          shorter, longer = [poly_words, event_words].sort_by(&:length)
+          common = shorter & longer
+          overlap = common.length.to_f / shorter.length
+          score += overlap * 0.45
+        end
+
+        # Date matching from first nested market's expected_expiration_time
+        event_markets = event["markets"] || []
+        event_date = nil
+        if event_markets.any?
+          event_date = parse_date_safe(
+            event_markets.first["expected_expiration_time"] || event_markets.first["close_time"]
+          )
+        end
+
+        poly_date = poly_end_date || parse_date_safe(market_data["gameStartTime"])
+
+        if poly_date && event_date
+          date_diff = (event_date - poly_date).abs
+          if date_diff == 0
+            score += 0.35
+          elsif date_diff <= 1
+            score += 0.15
+          else
+            next # Hard filter: date too far off
+          end
+        end
+
+        log_debug("    Event '#{event['title']}' score: #{score.round(3)}")
+
+        if score > best_score
+          best_score = score
+          best_event = { event: event, confidence: score }
         end
       end
 
-      # --- Attempt 1: Match using Kalshi's title field ---
-      # Kalshi titles use city names: "Phoenix at Sacramento Winner?"
-      # We expand each city into all known team name variants for that city.
-      kalshi_title = (kalshi_market["title"] || "").downcase
-      kalshi_cities = extract_city_words_from_kalshi_title(kalshi_title)
+      return nil unless best_event && best_score >= 0.45
 
-      if kalshi_cities.length >= 2
-        # Direct city name match first (fastest)
-        cities_in_poly = kalshi_cities.count { |city| poly_lower.include?(city) }
-        if cities_in_poly >= 2
-          log_debug("    Title match (direct): #{kalshi_cities.inspect} found in Polymarket title")
-          return [0.5, "title_match"]
-        end
-
-        # Expand city names to team name variants (e.g., "phoenix" → ["phoenix suns", "suns"])
-        expanded_matches = kalshi_cities.count { |city| city_or_team_in_text?(city, poly_lower, league) }
-        if expanded_matches >= 2
-          log_debug("    Title match (expanded): #{kalshi_cities.inspect} matched via team name expansion")
-          return [0.45, "title_match_expanded"]
-        end
-      end
-
-      # --- Attempt 2: Match using yes_sub_title / no_sub_title ---
-      # These are single city/team names: "Sacramento", "Phoenix"
-      yes_sub = (kalshi_market["yes_sub_title"] || "").downcase.strip
-      no_sub = (kalshi_market["no_sub_title"] || "").downcase.strip
-
-      if yes_sub.present? && no_sub.present?
-        # Direct match
-        if poly_lower.include?(yes_sub) && poly_lower.include?(no_sub)
-          log_debug("    Subtitle match (direct): yes=#{yes_sub}, no=#{no_sub}")
-          return [0.4, "subtitle_match"]
-        end
-
-        # Expanded match (city → team names)
-        yes_found = city_or_team_in_text?(yes_sub, poly_lower, league)
-        no_found = city_or_team_in_text?(no_sub, poly_lower, league)
-        if yes_found && no_found
-          log_debug("    Subtitle match (expanded): yes=#{yes_sub}, no=#{no_sub}")
-          return [0.35, "subtitle_match_expanded"]
-        end
-      end
-
-      # --- Attempt 3: Fallback to hardcoded team code map ---
-      if parsed[:teams]
-        kalshi_league = @parser.league_for_series(parsed[:series]) || league
-        kalshi_team_names = parsed[:teams].flat_map { |code| @parser.team_names(code, league: kalshi_league).map(&:downcase) }
-        teams_in_title = kalshi_team_names.count { |name| poly_lower.include?(name) }
-
-        if teams_in_title >= 2
-          log_debug("    Team code fallback: #{parsed[:teams].inspect} matched via hardcoded map")
-          return [0.3, "team_code_fallback"]
-        end
-      end
-
-      [0, nil]
+      log_debug("  Best event match: '#{best_event[:event]['title']}' (confidence: #{best_score.round(3)})")
+      best_event
     end
 
-    # Check if a city name (from Kalshi) or any of its associated team names
-    # appear in the given text. E.g., "phoenix" matches if text contains
-    # "phoenix", "phoenix suns", or "suns".
-    def city_or_team_in_text?(city_name, text, league = nil)
-      return true if text.include?(city_name)
+    # Phase 2: Select the specific contract within an event's markets.
+    #
+    # For game_winner: matches traded outcome name against yes_sub_title.
+    # For spread/total: matches numeric values from title.
+    #
+    # Returns { ticker:, event_ticker:, title:, confidence_delta: } or nil.
+    def select_contract(markets, poly_title, market_data, trade_data, series_info)
+      outcome_name = resolve_traded_outcome_name(market_data, trade_data)
+      log_debug("  Resolved traded outcome name: #{outcome_name.inspect}")
 
-      # Find all teams whose full name starts with this city
-      teams_to_check = if league
-                         Kalshi::TickerParser::TEAMS_BY_LEAGUE[league] || {}
-                       else
-                         Kalshi::TickerParser::TEAMS_BY_LEAGUE.values.reduce({}) { |acc, h| acc.merge(h) }
-                       end
+      best_match = nil
+      best_delta = 0.0
 
-      teams_to_check.each_value do |names|
-        # names = ["Phoenix Suns", "Suns"] — check if the full name starts with the city
-        full_name = names.first&.downcase || ""
-        if full_name.start_with?(city_name)
-          # This team belongs to this city — check all name variants
-          return true if names.any? { |n| text.include?(n.downcase) }
+      markets.each do |market|
+        sub_title = (market["yes_sub_title"] || "").strip
+        delta = 0.0
+
+        case series_info[:type]
+        when :game_winner
+          next if sub_title.blank?
+          lower_sub = sub_title.downcase
+
+          if outcome_name
+            lower_outcome = outcome_name.downcase
+            if lower_sub == lower_outcome
+              delta = 0.25
+            elsif lower_sub.include?(lower_outcome) || lower_outcome.include?(lower_sub)
+              delta = 0.15
+            elsif synonyms_match?(lower_outcome, lower_sub)
+              delta = 0.15
+            else
+              next
+            end
+          else
+            # Fallback: extract subject from title/groupItemTitle
+            subject = extract_subject_from_title(poly_title, market_data)
+            if subject
+              lower_subject = subject.downcase
+              if lower_sub.include?(lower_subject) || lower_subject.include?(lower_sub)
+                delta = 0.10
+              else
+                next
+              end
+            else
+              next
+            end
+          end
+        when :spread
+          poly_spread = extract_spread_from_title(poly_title)
+          kalshi_spread = extract_spread_from_title(market["title"] || "")
+          if poly_spread && kalshi_spread && (poly_spread - kalshi_spread).abs < 0.5
+            delta = 0.25
+          else
+            next
+          end
+        when :total
+          poly_total = extract_total_from_title(poly_title)
+          kalshi_total = extract_total_from_title(market["title"] || "")
+          if poly_total && kalshi_total && (poly_total - kalshi_total).abs < 0.5
+            delta = 0.25
+          else
+            next
+          end
+        end
+
+        if delta > best_delta
+          best_delta = delta
+          best_match = {
+            ticker: market["ticker"],
+            event_ticker: market["event_ticker"],
+            title: [market["title"], market["yes_sub_title"], market["no_sub_title"]].compact.uniq.join(" — "),
+            confidence_delta: delta
+          }
         end
       end
 
-      false
+      best_match
     end
 
-    # Extract city/team words from a Kalshi title like "Phoenix at Sacramento Winner?"
-    # or "New Orleans at Los Angeles L Winner?"
-    # Returns an array of meaningful location strings found in the title.
-    def extract_city_words_from_kalshi_title(kalshi_title_lower)
-      # Remove common suffixes/filler
-      cleaned = kalshi_title_lower
-        .gsub(/\bwinner\??\b/, "")
-        .gsub(/\bspread\??\b/, "")
-        .gsub(/\btotal\??\b/, "")
-        .gsub(/\bpoints\??\b/, "")
-        .gsub(/\bover\/under\??\b/, "")
-        .strip
+    # Orchestrator: event-based matching pipeline.
+    # Fetches events → matches event (Phase 1) → selects contract (Phase 2).
+    def match_via_events(series_info, poly_title, poly_end_date, market_data, trade_data, poly_slug)
+      events = fetch_events_with_markets(series_info[:series_tickers])
+      log_debug("  Fetched #{events.length} events with nested markets")
 
-      # Split on " at " which is Kalshi's standard format: "Team A at Team B"
-      parts = cleaned.split(/\s+at\s+/)
-      return [] unless parts.length == 2
+      return nil if events.empty?
 
-      # Each part is a city/team name, possibly multi-word ("new orleans", "los angeles l")
-      # Clean up trailing single letters used for disambiguation (e.g., "los angeles l" for Lakers)
-      parts.map { |p| p.strip.gsub(/\s+[a-z]\z/, "").strip }.reject(&:blank?)
+      # Phase 1: Match event by text + date
+      event_result = match_event(events, poly_title, poly_end_date, market_data)
+      return nil unless event_result
+
+      event = event_result[:event]
+      event_confidence = event_result[:confidence]
+      event_markets = event["markets"] || []
+
+      return nil if event_markets.empty?
+
+      # Phase 2: Select specific contract
+      contract = select_contract(event_markets, poly_title, market_data, trade_data, series_info)
+
+      if contract
+        total_confidence = [event_confidence + contract[:confidence_delta], 1.0].min
+        {
+          ticker: contract[:ticker],
+          event_ticker: contract[:event_ticker] || event["event_ticker"],
+          title: contract[:title],
+          method: "event_text_match",
+          confidence: total_confidence,
+          candidate_count: event_markets.length
+        }
+      else
+        log_debug("  No specific contract selected within matched event '#{event['title']}'")
+        nil
+      end
     end
 
     # Layer 2: Crypto matching — match by asset + date + strike
@@ -663,31 +778,6 @@ module Kalshi
       best_match
     end
 
-    # Extract team names mentioned in a Polymarket title
-    # Returns array of team code matches, scoped to league if provided
-    def extract_teams_from_title(title_lower, league: nil)
-      found = []
-
-      leagues_to_check = if league
-                           { league => Kalshi::TickerParser::TEAMS_BY_LEAGUE[league] || {} }
-                         else
-                           Kalshi::TickerParser::TEAMS_BY_LEAGUE
-                         end
-
-      leagues_to_check.each do |_league_name, teams|
-        teams.each do |code, names|
-          names.each do |name|
-            if title_lower.include?(name.downcase)
-              found << code unless found.include?(code)
-              break
-            end
-          end
-        end
-      end
-
-      found
-    end
-
     # Extract spread value from title like "by more than 5.5 points"
     def extract_spread_from_title(title)
       match = title.match(/(?:by|spread|margin)\s+(?:more\s+than\s+|over\s+|of\s+)?(\d+\.?\d*)\s*(?:points?|pts)?/i)
@@ -711,69 +801,106 @@ module Kalshi
       value > 100 ? value : nil
     end
 
-    # Resolve which Polymarket outcome was traded by matching clob_token_id
-    # against the market_data's clobTokenIds array to find the outcome name.
-    # e.g., market has outcomes ["Rockets","Wizards"] and clobTokenIds ["token_a","token_b"],
-    # trade used token_b → outcome is "Wizards".
-    def resolve_traded_outcome(market_data, trade_data)
-      return nil unless trade_data && market_data
+    # Resolve which Kalshi team code was traded using positional matching.
+    # The clob_token_id's index in clobTokenIds maps to the same index in slug_team_codes.
+    #
+    # e.g., slug "nba-det-cle-..." → slug_team_codes ["DET","CLE"]
+    #        clobTokenIds ["token_a","token_b"], traded token_b → index 1 → "CLE"
+    def resolve_traded_team_code(market_data, trade_data, slug_team_codes)
+      return nil unless trade_data && market_data && slug_team_codes.length >= 2
 
       clob_token_id = trade_data[:clob_token_id]&.to_s
       return nil unless clob_token_id.present?
-
-      outcomes = market_data["outcomes"]
-      outcomes = JSON.parse(outcomes) if outcomes.is_a?(String)
-      return nil unless outcomes.is_a?(Array)
 
       token_ids = market_data["clobTokenIds"]
       token_ids = JSON.parse(token_ids) if token_ids.is_a?(String)
       return nil unless token_ids.is_a?(Array)
 
       idx = token_ids.index(clob_token_id)
-      return nil unless idx
+      return nil unless idx && idx < slug_team_codes.length
+
+      slug_team_codes[idx]
+    rescue JSON::ParserError
+      nil
+    end
+
+    # Resolve the traded outcome name using positional matching.
+    # Maps clob_token_id index in clobTokenIds → same index in outcomes array.
+    #
+    # e.g., outcomes ["Cavaliers","Timberwolves"], clobTokenIds ["token_a","token_b"],
+    #        traded token_b → index 1 → "Timberwolves"
+    def resolve_traded_outcome_name(market_data, trade_data)
+      return nil unless trade_data && market_data
+
+      clob_token_id = trade_data[:clob_token_id]&.to_s
+      return nil unless clob_token_id.present?
+
+      token_ids = market_data["clobTokenIds"]
+      token_ids = JSON.parse(token_ids) if token_ids.is_a?(String)
+      return nil unless token_ids.is_a?(Array)
+
+      outcomes = market_data["outcomes"]
+      outcomes = JSON.parse(outcomes) if outcomes.is_a?(String)
+      return nil unless outcomes.is_a?(Array)
+
+      idx = token_ids.index(clob_token_id)
+      return nil unless idx && idx < outcomes.length
 
       outcomes[idx]
     rescue JSON::ParserError
       nil
     end
 
-    # Map a Polymarket outcome name (e.g., "Rockets") to a Kalshi team code (e.g., "HOU")
-    # by searching the TickerParser's team name database.
-    def resolve_outcome_to_team_code(outcome_name, series_info)
-      return nil unless outcome_name.present?
+    # Extract the subject (team/player name) from a Polymarket title.
+    # Prefers groupItemTitle; falls back to regex extraction.
+    def extract_subject_from_title(poly_title, market_data)
+      group_title = market_data["groupItemTitle"]
+      return group_title if group_title.present?
 
-      league = series_info.dig(:info, :sport)
-      outcome_lower = outcome_name.downcase
+      match = poly_title.match(/Will\s+(.+?)\s+(?:win|beat)/i)
+      match ? match[1].strip : nil
+    end
 
-      leagues_to_check = if league
-                           { league => Kalshi::TickerParser::TEAMS_BY_LEAGUE[league] || {} }
-                         else
-                           Kalshi::TickerParser::TEAMS_BY_LEAGUE
-                         end
+    # Check if a slug team code matches a Kalshi ticker team code.
+    # Polymarket slugs use variable-length codes (e.g., "TB", "MIN") while Kalshi
+    # tickers always use 3-letter codes (e.g., "TBL", "MIN"). Allows prefix matching
+    # in either direction so "TB" matches "TBL".
+    def team_code_matches?(slug_code, ticker_code)
+      slug_code == ticker_code || ticker_code.start_with?(slug_code) || slug_code.start_with?(ticker_code)
+    end
 
-      leagues_to_check.each do |_league_name, teams|
-        teams.each do |code, names|
-          return code if names.any? { |n| n.downcase == outcome_lower }
-        end
-      end
-
-      nil
+    # Check if two outcome names are synonyms (e.g., "tie" and "draw").
+    def synonyms_match?(a, b)
+      tie_synonyms = %w[tie draw]
+      tie_synonyms.include?(a) && tie_synonyms.include?(b)
     end
 
     # Parse team codes from a Polymarket event slug.
-    # Slug format for sports: "{sport}-{away}-{home}-{date}"
-    # e.g., "nba-hou-was-2026-03-02" → ["HOU", "WAS"]
+    # Locates the YYYY-MM-DD date within the slug, then extracts the two parts before it
+    # as team codes. Handles trailing segments (e.g., outcome codes) after the date.
+    #
+    # e.g., "nba-hou-was-2026-03-02"     → ["HOU", "WAS"]
+    #        "lol-jdg-blg-2026-03-04"     → ["JDG", "BLG"]
+    #        "epl-mac-not-2026-03-04-mac" → ["MAC", "NOT"]
     def parse_team_codes_from_slug(slug)
       return [] unless slug.present?
 
       parts = slug.to_s.downcase.split("-")
-      # Expect at least: sport, team1, team2, year, month, day (6 parts)
       return [] unless parts.length >= 6
 
-      sport = parts[0]
-      return [] unless %w[nba nfl nhl mlb].include?(sport)
+      # Find the 4-digit year to anchor the date
+      year_idx = parts.index { |p| p.match?(/\A\d{4}\z/) }
+      return [] unless year_idx && year_idx >= 3
 
-      [parts[1].upcase, parts[2].upcase]
+      # Validate month and day follow the year
+      month, day = parts[year_idx + 1], parts[year_idx + 2]
+      return [] unless month&.match?(/\A\d{2}\z/) && day&.match?(/\A\d{2}\z/)
+
+      # Team codes are the two parts immediately before the year
+      team1, team2 = parts[year_idx - 2], parts[year_idx - 1]
+      return [] unless team1.match?(/\A[a-z0-9]{2,5}\z/) && team2.match?(/\A[a-z0-9]{2,5}\z/)
+
+      [team1.upcase, team2.upcase]
     end
 
     def parse_date_safe(date_str)
