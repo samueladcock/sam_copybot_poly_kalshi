@@ -34,12 +34,10 @@ class SimpleTradeOrderPollJob < ApplicationJob
           Rails.logger.info("SimpleTrade ##{trade.id} order appears filled (has transaction hashes)")
           taking_amount = trade.last_response['takingAmount']&.to_f
           filled = taking_amount || trade.filled_size || 0
-          full_resp = retry_get_order(client, trade.order_id)
           trade.update!(
             status: :filled,
             filled_size: filled,
             amount_usdc: calculate_filled_value(filled, trade.price),
-            last_response: full_resp || trade.last_response,
             last_checked_at: Time.current,
             error: nil
           )
@@ -109,12 +107,10 @@ class SimpleTradeOrderPollJob < ApplicationJob
              (trade.last_response['makingAmount'].present? || trade.last_response['takingAmount'].present?)
             Rails.logger.info("SimpleTrade ##{trade.id} order likely filled (success with amounts)")
             filled = trade.last_response['takingAmount']&.to_f || trade.filled_size || 0
-            full_resp = retry_get_order(client, trade.order_id)
             trade.update!(
               status: :filled,
               filled_size: filled,
               amount_usdc: calculate_filled_value(filled, trade.price),
-              last_response: full_resp || trade.last_response,
               last_checked_at: Time.current,
               error: nil
             )
@@ -132,12 +128,10 @@ class SimpleTradeOrderPollJob < ApplicationJob
 
               status = determine_terminal_status(total_filled, original, expired_by_epoch: false, api_status: :filled)
               Rails.logger.info("SimpleTrade ##{trade.id} found matching trades - filled: #{total_filled}/#{original}, status: #{status}")
-              full_resp = retry_get_order(client, trade.order_id)
               trade.update!(
                 status: status,
                 filled_size: total_filled,
                 amount_usdc: calculate_filled_value(total_filled, trade.price),
-                last_response: full_resp || trade.last_response,
                 last_checked_at: Time.current,
                 error: nil
               )
@@ -245,17 +239,6 @@ class SimpleTradeOrderPollJob < ApplicationJob
   rescue => e
     Rails.logger.error("Failed to enqueue SimpleTradeOrderPollJob for SimpleTrade #{simple_trade_id}: #{e.message}")
     Rails.logger.error("This usually means the delayed_jobs table doesn't exist. Run: rails db:migrate")
-  end
-
-  # Retry fetching the full order response (GET /data/order/:id).
-  # Returns the response hash with size_matched/original_size, or nil if still unavailable.
-  def retry_get_order(client, order_id)
-    sleep(1) # Brief pause — the first get_order just failed, give the API a moment
-    resp = client.get_order(order_id)
-    resp && resp['size_matched'].present? ? resp : nil
-  rescue => e
-    Rails.logger.warn("retry_get_order failed for #{order_id}: #{e.message}")
-    nil
   end
 
   # Determine the correct terminal status based on fill data
