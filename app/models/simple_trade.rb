@@ -666,7 +666,7 @@ class SimpleTrade < ApplicationRecord
   end
 
   # Compute size from watcher settings (same logic as CopybotWatcherProcessor)
-  MINIMUM_SHARES = 2.0
+  MINIMUM_SHARES = 5.0
 
   def self.compute_size(watcher, source_shares, price, side)
     computed = case watcher.copy_size_mode
