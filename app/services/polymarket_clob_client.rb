@@ -40,10 +40,14 @@ class PolymarketClobClient
   # Polygon RPC endpoint
   POLYGON_RPC = 'https://polygon-mainnet.g.alchemy.com/v2/WmL2QdgHyYncDfo6_gyrh'.freeze
 
+  attr_reader :last_order_payload, :last_error_response
+
   def initialize(account:)
     @account = account
     raise 'Account not ready to trade' unless account.ready_to_trade?
     @api_creds = nil  # Will be lazily loaded
+    @last_order_payload = nil
+    @last_error_response = nil
   end
 
   # Test connection using /health endpoint (no auth required)
@@ -284,9 +288,26 @@ class PolymarketClobClient
       order_type: order_type
     )
 
+    # Store order payload for debugging (accessible via last_order_payload)
+    @last_order_payload = {
+      'maker' => order[:maker],
+      'tokenId' => order[:tokenId].to_s,
+      'makerAmount' => order[:makerAmount],
+      'takerAmount' => order[:takerAmount],
+      'side' => order[:side] == 0 ? 'BUY' : 'SELL',
+      'expiration' => order[:expiration],
+      'signatureType' => order[:signatureType],
+      'neg_risk' => neg_risk,
+      'order_type' => order_type,
+      'price' => normalized_price,
+      'size_tokens' => size_tokens,
+      'usdc_notional' => usdc_notional
+    }
+
     signed_order = sign_order_eip712(order, neg_risk: neg_risk)
     submit_order_simple(signed_order, expiration_epoch: expiration_epoch, order_type: order_type)
   end
+
 
   # Copy existing PolymarketTrade
   def copy_trade(polymarket_trade)
@@ -867,6 +888,7 @@ class PolymarketClobClient
         end
 
         Rails.logger.error("Order placement failed: #{error_msg}")
+        @last_error_response = error_data.merge('http_status' => response.code)
         raise StandardError.new("Order placement failed: #{error_msg}")
       end
     rescue StandardError => e
@@ -878,6 +900,7 @@ class PolymarketClobClient
     Rails.logger.info("✓ Order submitted successfully: #{parsed['orderID'] || parsed['orderId']}")
     parsed
   end
+
 
   def create_failed_order(side, token_id, payload, error_response, error_message, trade: nil, order_price: nil, order_size: nil)
     PolymarketOrder.create!(

@@ -251,6 +251,14 @@ ActiveAdmin.register SimpleTrade do
       row :updated_at
     end
 
+    panel 'Order Payload (Submitted to Polymarket)' do
+      if resource.order_payload
+        pre JSON.pretty_generate(resource.order_payload)
+      else
+        para 'No order payload recorded', style: 'color: #999;'
+      end
+    end
+
     panel 'Last API Response' do
       if resource.last_response
         pre JSON.pretty_generate(resource.last_response)

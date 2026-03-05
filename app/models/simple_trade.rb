@@ -274,6 +274,7 @@ class SimpleTrade < ApplicationRecord
         order_id: order_id_value,
         placed_at: Time.current,
         last_response: response,
+        order_payload: client.last_order_payload,
         last_checked_at: Time.current,
         filled_size: (response['filledSize'] || response['filled'] || 0).to_f,
         avg_fill_price: (response['avgFillPrice'] || 0).to_f,
@@ -283,11 +284,18 @@ class SimpleTrade < ApplicationRecord
       Rails.logger.info("✓ Successfully placed bet for SimpleTrade ##{id} - Order ID: #{order_id_value}, Status: #{initial_status}")
       response
     rescue => e
-      # Update SimpleTrade with failure
-      update!(
-        status: :failed,
-        error: e.message
-      )
+      # Update SimpleTrade with failure — status and error first (must not fail)
+      update!(status: :failed, error: e.message)
+
+      # Try to save debugging data separately so it never blocks the status update
+      begin
+        debug_attrs = {}
+        debug_attrs[:order_payload] = client.last_order_payload if client.last_order_payload
+        debug_attrs[:last_response] = client.last_error_response if client.last_error_response
+        update_columns(debug_attrs) if debug_attrs.any?
+      rescue => debug_err
+        Rails.logger.warn("SimpleTrade ##{id} failed to save debug data: #{debug_err.message}")
+      end
 
       Rails.logger.error("✗ Failed to place bet for SimpleTrade ##{id}: #{e.message}")
       raise
@@ -658,7 +666,7 @@ class SimpleTrade < ApplicationRecord
   end
 
   # Compute size from watcher settings (same logic as CopybotWatcherProcessor)
-  MINIMUM_SHARES = 5.0
+  MINIMUM_SHARES = 2.0
 
   def self.compute_size(watcher, source_shares, price, side)
     computed = case watcher.copy_size_mode
