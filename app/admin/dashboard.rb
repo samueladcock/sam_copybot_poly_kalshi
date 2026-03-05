@@ -5,7 +5,8 @@ ActiveAdmin.register_page "Dashboard" do
   content title: proc { I18n.t("active_admin.dashboard") } do
     div class: "px-4 py-8 m-auto max-w-5xl space-y-6" do
 
-      panel "Trade Sync", if: proc { current_admin_user.superadmin? } do
+      if current_admin_user.superadmin?
+      panel "Trade Sync" do
         form action: admin_dashboard_sync_trades_path, method: :post do |f|
           input type: :hidden, name: :authenticity_token, value: form_authenticity_token
 
@@ -24,6 +25,7 @@ ActiveAdmin.register_page "Dashboard" do
               data: { confirm: "This will re-poll stuck and recently filled trades. Continue?" }
           end
         end
+      end
       end
 
       para class: "text-xs text-gray-400 dark:text-gray-600 text-center" do
