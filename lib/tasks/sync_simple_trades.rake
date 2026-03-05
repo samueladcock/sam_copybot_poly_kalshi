@@ -1,7 +1,8 @@
 namespace :simple_trades do
-  desc "Re-enqueue poll jobs for stuck and recent trades to sync status and last_response"
+  desc "Re-enqueue poll jobs for stuck and recent trades to sync status and last_response. Set LOOKBACK_HOURS=24 to adjust window (default: 1)."
   task sync: :environment do
-    Rails.logger.info("[TradeSync] Starting sync...")
+    lookback_hours = (ENV['LOOKBACK_HOURS'] || 1).to_f
+    Rails.logger.info("[TradeSync] Starting sync (lookback: #{lookback_hours}h)...")
 
     # 1. Stuck trades: open/partially_filled older than 5 minutes
     stuck = SimpleTrade
@@ -20,7 +21,7 @@ namespace :simple_trades do
       .where(status: [:filled, :partially_filled])
       .where.not(order_id: nil)
       .where.not(copybot_watcher_id: nil)
-      .where("updated_at > ?", 1.hour.ago)
+      .where("updated_at > ?", lookback_hours.hours.ago)
 
     needs_update = recent_filled.select do |trade|
       resp = trade.last_response
