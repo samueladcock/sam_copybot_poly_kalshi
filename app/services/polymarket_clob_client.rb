@@ -48,7 +48,6 @@ class PolymarketClobClient
     @api_creds = nil  # Will be lazily loaded
     @last_order_payload = nil
     @last_error_response = nil
-    @fee_rates = {}   # Cache fee rates per token_id
   end
 
   # Test connection using /health endpoint (no auth required)
@@ -141,27 +140,21 @@ class PolymarketClobClient
   public
 
   # Fetch the fee rate (in bps) for a given token_id from the CLOB API.
-  # Caches per token_id for the lifetime of this client instance.
   # Endpoint: GET /fee-rate?token_id={token_id} (public, no auth required)
   def get_fee_rate_bps(token_id)
     token_id_str = token_id.to_s
-    return @fee_rates[token_id_str] if @fee_rates.key?(token_id_str)
-
     response = self.class.get("#{CLOB_URL}/fee-rate?token_id=#{token_id_str}")
     if response.success?
       parsed = JSON.parse(response.body) rescue {}
       fee_rate = parsed['base_fee'].to_i
       Rails.logger.info("Fee rate for token #{token_id_str}: #{fee_rate} bps")
+      fee_rate
     else
       Rails.logger.warn("Failed to fetch fee rate for token #{token_id_str} (HTTP #{response.code}), defaulting to 0")
-      fee_rate = 0
+      0
     end
-
-    @fee_rates[token_id_str] = fee_rate
-    fee_rate
   rescue => e
     Rails.logger.warn("Error fetching fee rate for token #{token_id_str}: #{e.message}, defaulting to 0")
-    @fee_rates[token_id_str] = 0
     0
   end
 
