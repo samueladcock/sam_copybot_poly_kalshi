@@ -48,6 +48,7 @@ class PolymarketClobClient
     @api_creds = nil  # Will be lazily loaded
     @last_order_payload = nil
     @last_error_response = nil
+    @fee_rates = {}   # Cache fee rates per token_id
   end
 
   # Test connection using /health endpoint (no auth required)
@@ -139,6 +140,31 @@ class PolymarketClobClient
 
   public
 
+  # Fetch the fee rate (in bps) for a given token_id from the CLOB API.
+  # Caches per token_id for the lifetime of this client instance.
+  # Endpoint: GET /fee-rate?token_id={token_id} (public, no auth required)
+  def get_fee_rate_bps(token_id)
+    token_id_str = token_id.to_s
+    return @fee_rates[token_id_str] if @fee_rates.key?(token_id_str)
+
+    response = self.class.get("#{CLOB_URL}/fee-rate?token_id=#{token_id_str}")
+    if response.success?
+      parsed = JSON.parse(response.body) rescue {}
+      fee_rate = parsed['base_fee'].to_i
+      Rails.logger.info("Fee rate for token #{token_id_str}: #{fee_rate} bps")
+    else
+      Rails.logger.warn("Failed to fetch fee rate for token #{token_id_str} (HTTP #{response.code}), defaulting to 0")
+      fee_rate = 0
+    end
+
+    @fee_rates[token_id_str] = fee_rate
+    fee_rate
+  rescue => e
+    Rails.logger.warn("Error fetching fee rate for token #{token_id_str}: #{e.message}, defaulting to 0")
+    @fee_rates[token_id_str] = 0
+    0
+  end
+
   # Get orders (active orders for the account)
   # Docs: https://docs.polymarket.com/developers/CLOB/orders/get-active-order
   # Endpoint: GET /data/orders
@@ -223,12 +249,15 @@ class PolymarketClobClient
       raise ArgumentError, "Actual notional $#{actual_notional.round(4)} is below $1 minimum after precision rounding. Need at least #{min_size_for_notional} shares at this price."
     end
 
+    fee_rate = get_fee_rate_bps(token_id)
+
     order = build_order(
       token_id: token_id,
       side: side,
       price: normalized_price,
       size: size_tokens,
-      expiration_epoch: expiration_epoch
+      expiration_epoch: expiration_epoch,
+      fee_rate_bps: fee_rate
     )
 
     signed_order = sign_order_eip712(order, neg_risk: neg_risk)
@@ -279,13 +308,16 @@ class PolymarketClobClient
       raise ArgumentError, "Actual notional $#{actual_notional.round(4)} is below $1 minimum after precision rounding. Need at least #{min_size_for_notional} shares at this price."
     end
 
+    fee_rate = get_fee_rate_bps(token_id)
+
     order = build_order(
       token_id: token_id,
       side: side,
       price: normalized_price,
       size: size_tokens,
       expiration_epoch: expiration_epoch,
-      order_type: order_type
+      order_type: order_type,
+      fee_rate_bps: fee_rate
     )
 
     # Store order payload for debugging (accessible via last_order_payload)
@@ -297,6 +329,7 @@ class PolymarketClobClient
       'side' => order[:side] == 0 ? 'BUY' : 'SELL',
       'expiration' => order[:expiration],
       'signatureType' => order[:signatureType],
+      'feeRateBps' => fee_rate,
       'neg_risk' => neg_risk,
       'order_type' => order_type,
       'price' => normalized_price,
@@ -517,7 +550,7 @@ class PolymarketClobClient
     end
   end
 
-  def build_order(token_id:, side:, price:, size:, expiration_epoch: nil, order_type: nil)
+  def build_order(token_id:, side:, price:, size:, expiration_epoch: nil, order_type: nil, fee_rate_bps: 0)
     # Convert token_id to integer
     token_id_int = if token_id.to_s.start_with?('0x')
       token_id.to_s.gsub(/^0x/, '').to_i(16)
@@ -580,7 +613,7 @@ class PolymarketClobClient
       takerAmount: taker_amount,
       expiration: expiration_timestamp,
       nonce: 0,
-      feeRateBps: 0,
+      feeRateBps: fee_rate_bps,
       side: side.upcase == 'BUY' ? 0 : 1,
       signatureType: sig_type
     }
