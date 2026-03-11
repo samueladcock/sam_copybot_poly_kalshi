@@ -246,9 +246,33 @@ ActiveAdmin.register SimpleTrade do
       row :user_address
       row :proxy_wallet
       row :error
+      row :retry_attempt do |trade|
+        if trade.retry_attempt > 0
+          "Attempt #{trade.retry_attempt}" + (trade.parent_trade ? " (original: ##{trade.parent_trade.id})" : "")
+        else
+          trade.retry_trades.any? ? "Original (#{trade.retry_trades.count} retries)" : "0"
+        end
+      end
+      row :parent_trade do |trade|
+        link_to "SimpleTrade ##{trade.parent_trade.id}", admin_simple_trade_path(trade.parent_trade) if trade.parent_trade
+      end
       row :last_checked_at
       row :created_at
       row :updated_at
+    end
+
+    if resource.retry_trades.any?
+      panel "Retry Trades" do
+        table_for resource.retry_trades.order(:retry_attempt) do
+          column(:id) { |t| link_to "##{t.id}", admin_simple_trade_path(t) }
+          column :retry_attempt
+          column(:status) { |t| status_tag t.status }
+          column(:size) { |t| number_with_precision(t.size, precision: 2) }
+          column(:filled_size) { |t| t.filled_size&.positive? ? number_with_precision(t.filled_size, precision: 2) : '-' }
+          column(:error) { |t| t.error&.truncate(80) }
+          column(:created_at) { |t| time_ago_in_words(t.created_at) + " ago" }
+        end
+      end
     end
 
     panel 'Order Payload (Submitted to Polymarket)' do

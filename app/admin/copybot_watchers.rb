@@ -19,6 +19,8 @@ ActiveAdmin.register CopybotWatcher do
                 :fallback_expire_minutes_when_event_past,
                 :fallback_ttl_minutes,
                 :max_position_value,
+                :market_order_retry_interval_seconds,
+                :market_order_max_retry_attempts,
                 :enabled
 
   actions :all
@@ -41,6 +43,8 @@ ActiveAdmin.register CopybotWatcher do
     column :use_game_start_as_expiry
     column :fallback_expire_minutes_when_event_past
     column :fallback_ttl_minutes
+    column :market_order_retry_interval_seconds
+    column :market_order_max_retry_attempts
     # toggle_bool_column :enabled
     column :created_at
     column :updated_at
@@ -84,6 +88,8 @@ ActiveAdmin.register CopybotWatcher do
       f.input :fallback_expire_minutes_when_event_past, hint: "Minutes to expire when event is in the past. Leave blank for default 30s effective expiration (90s with Polymarket's 1-min security buffer)."
       f.input :fallback_ttl_minutes, hint: "Minutes TTL when event time unknown. Leave blank for default 30s effective expiration."
       f.input :max_position_value, hint: "Max total position value in USD for BUY trades. Leave blank for unlimited. Minimum $1."
+      f.input :market_order_retry_interval_seconds, hint: "Seconds between retry attempts for unfilled market orders. Only applies to non-live markets. Leave blank to disable."
+      f.input :market_order_max_retry_attempts, hint: "Maximum number of retry attempts for unfilled market orders. Leave blank to disable."
       f.input :enabled
     end
     f.actions
@@ -108,6 +114,8 @@ ActiveAdmin.register CopybotWatcher do
       row :fallback_expire_minutes_when_event_past
       row :fallback_ttl_minutes
       row :max_position_value
+      row :market_order_retry_interval_seconds
+      row :market_order_max_retry_attempts
       row :enabled
       row :created_at
       row :updated_at
