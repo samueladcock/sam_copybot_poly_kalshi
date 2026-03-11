@@ -44,12 +44,23 @@ class SimpleTrade < ApplicationRecord
     parent_trade || self
   end
 
+  # The specific FAK error that indicates no liquidity — the only error worth retrying
+  FAK_NO_MATCH_ERROR = "no orders found to match with fak order".freeze
+  SIMULATED_RETRY_MARKER = "[SIMULATED]".freeze
+
+  # True when this trade was created by the test_retry admin action (no real order placed)
+  def simulated_retry?
+    error.to_s.include?(SIMULATED_RETRY_MARKER)
+  end
+
   # Check if this trade is eligible for a retry attempt
   def retry_eligible?
     return false unless market_order_execution?
-    return false unless terminal?
-    return false if filled? || skipped?
+    return false unless failed?
     return false unless copybot_watcher
+
+    # Only retry the specific FAK no-match error (no liquidity at the moment)
+    return false unless error.to_s.downcase.include?(FAK_NO_MATCH_ERROR)
 
     watcher = copybot_watcher
     max_attempts = watcher.market_order_max_retry_attempts

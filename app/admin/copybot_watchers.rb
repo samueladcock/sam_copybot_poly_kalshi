@@ -1,6 +1,6 @@
 ActiveAdmin.register CopybotWatcher do
   menu label: -> { inline_svg_tag('heroicons/eye-outline.svg',class:"w-4 h-4 mr-1") + 'Copybot Watchers' }
-  
+
   permit_params :polymarket_account_id,
                 :source_wallet_address,
                 :selected_wallet_id,
@@ -74,7 +74,9 @@ ActiveAdmin.register CopybotWatcher do
         include_blank: true,
         label: 'Pick existing wallet'
       # f.input :source_wallet_address, hint: "paste a wallet address (0x...) to watch."
-      f.input :order_execution_type, as: :select, collection: CopybotWatcher.order_execution_types.keys, include_blank: false, hint: "Market (FAK): fill immediately at price cap then cancel remainder. Limit (GTD): place order with expiry, wait for fill."
+      # Order execution type + retry fields rendered via partial for Mini.js toggling
+      f.template.render partial: 'admin/copybot_watchers/market_retry_fields',
+        locals: { watcher: f.object, is_market: f.object.order_execution_market? ? 'true' : 'false' }
       f.input :trade_type_filter, as: :select, collection: CopybotWatcher.trade_type_filters.keys, include_blank: false, hint: "Maker/taker detection may be imperfect; choose cautiously."
       f.input :copy_size_mode, as: :select, collection: CopybotWatcher.copy_size_modes.keys, include_blank: false
       f.input :copy_size_value, hint: "If percent, 0–100. If fixed_usdc, amount in USDC."
@@ -88,8 +90,6 @@ ActiveAdmin.register CopybotWatcher do
       f.input :fallback_expire_minutes_when_event_past, hint: "Minutes to expire when event is in the past. Leave blank for default 30s effective expiration (90s with Polymarket's 1-min security buffer)."
       f.input :fallback_ttl_minutes, hint: "Minutes TTL when event time unknown. Leave blank for default 30s effective expiration."
       f.input :max_position_value, hint: "Max total position value in USD for BUY trades. Leave blank for unlimited. Minimum $1."
-      f.input :market_order_retry_interval_seconds, hint: "Seconds between retry attempts for unfilled market orders. Only applies to non-live markets. Leave blank to disable."
-      f.input :market_order_max_retry_attempts, hint: "Maximum number of retry attempts for unfilled market orders. Leave blank to disable."
       f.input :enabled
     end
     f.actions
@@ -123,16 +123,16 @@ ActiveAdmin.register CopybotWatcher do
 
     panel "Test Watcher" do
       recent_trades = PolymarketTrade.by_wallet(resource.source_wallet_address).recent.limit(20)
-      
+
       if recent_trades.any?
         div do
           order_label = resource.order_execution_market? ? "MARKET (FAK)" : "LIMIT (GTD)"
           para "Select a trade below to test the watcher configuration. This will place a LIVE #{order_label} ORDER.", class: "inline-hints"
         end
-        
+
         form action: test_admin_copybot_watcher_path(resource), method: :post, data: { turbo: false } do
           input type: "hidden", name: "authenticity_token", value: form_authenticity_token
-          
+
           div do
             label "Trade:", for: "test_trade_id"
             br
@@ -149,9 +149,9 @@ ActiveAdmin.register CopybotWatcher do
               end
             end
           end
-          
+
           div style: "margin-top: 15px;" do
-            button "Test Watcher", 
+            button "Test Watcher",
               type: :submit,
               class: "button",
               style: "background: #28a745; color: white; padding: 10px 20px; font-size: 14px; border: none; border-radius: 4px; cursor: pointer;",
@@ -199,23 +199,32 @@ ActiveAdmin.register CopybotWatcher do
     end
 
     def create
-      if params[:copybot_watcher][:selected_wallet_id].present?
-        wallet = Wallet.find_by(id: params[:copybot_watcher][:selected_wallet_id])
-        if wallet&.address.present?
-          params[:copybot_watcher][:source_wallet_address] = wallet.address.downcase
-        end
-      end
+      resolve_wallet_address
+      clear_retry_fields_unless_market
       super
     end
 
     def update
+      resolve_wallet_address
+      clear_retry_fields_unless_market
+      super
+    end
+
+    private
+
+    def resolve_wallet_address
       if params[:copybot_watcher][:selected_wallet_id].present?
         wallet = Wallet.find_by(id: params[:copybot_watcher][:selected_wallet_id])
         if wallet&.address.present?
           params[:copybot_watcher][:source_wallet_address] = wallet.address.downcase
         end
       end
-      super
+    end
+
+    def clear_retry_fields_unless_market
+      return if params[:copybot_watcher][:order_execution_type] == 'market'
+      params[:copybot_watcher][:market_order_retry_interval_seconds] = nil
+      params[:copybot_watcher][:market_order_max_retry_attempts] = nil
     end
   end
 end

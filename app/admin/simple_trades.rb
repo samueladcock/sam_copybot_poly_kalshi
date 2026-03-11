@@ -170,6 +170,12 @@ ActiveAdmin.register SimpleTrade do
         '-'
       end
     end
+    column :retry_attempt do |trade|
+      trade.retry_attempt > 0 ? trade.retry_attempt : '-'
+    end
+    column :parent_trade do |trade|
+      link_to "##{trade.parent_trade_id}", admin_simple_trade_path(trade.parent_trade) if trade.parent_trade_id
+    end
     column :created_at do |trade|
       span title: trade.created_at.strftime("%b %d, %Y %H:%M:%S %Z") do
         text_node time_ago_in_words(trade.created_at) + " ago"
@@ -304,6 +310,75 @@ ActiveAdmin.register SimpleTrade do
 
   action_item :retry, only: :show, if: proc { resource.failed? || resource.skipped? } do
     link_to "Retry Bet", retry_place_bet_admin_simple_trade_path(resource), method: :post, data: { confirm: "Re-submit bet for this trade?" }
+  end
+
+  if Rails.env.development?
+    # Simulate a FAK no-match failure to test the retry chain.
+    # Clones this trade as a new SimpleTrade with the FAK error, which triggers
+    # the retry job if the watcher has retry configured.
+    member_action :test_retry, method: :post do
+      trade = resource
+      watcher = trade.copybot_watcher
+
+      unless watcher
+        redirect_to admin_simple_trade_path(trade), alert: "No copybot_watcher on this trade"
+        return
+      end
+
+      unless watcher.market_order_max_retry_attempts.to_i > 0 && watcher.market_order_retry_interval_seconds.to_i > 0
+        redirect_to admin_simple_trade_path(trade), alert: "Watcher has no retry config set (need both interval and max attempts)"
+        return
+      end
+
+      # Create a clone that simulates the FAK no-match failure (marked so retry job
+      # keeps simulating failures instead of placing real orders)
+      fake_error = "#{SimpleTrade::SIMULATED_RETRY_MARKER} Order placement failed: no orders found to match with FAK order. FAK orders are partially filled or killed if no match is found."
+      simulated = SimpleTrade.new(
+        api_request_log: trade.api_request_log,
+        transaction_hash: trade.transaction_hash,
+        clob_token_id: trade.clob_token_id,
+        condition_id: trade.condition_id,
+        side: trade.side,
+        price: trade.price,
+        size: trade.size,
+        amount_usdc: trade.amount_usdc,
+        game_start_time: trade.game_start_time,
+        neg_risk: trade.neg_risk,
+        expiration_epoch: nil,
+        event_slug: trade.event_slug,
+        user_address: trade.user_address,
+        proxy_wallet: trade.proxy_wallet,
+        copybot_watcher: watcher,
+        admin_user: trade.admin_user,
+        order_type: 'market',
+        status: :failed,
+        error: fake_error,
+        retry_attempt: 0,
+        parent_trade: nil
+      )
+
+      # Skip the after_create_commit :place_bet! callback by saving without callbacks,
+      # then trigger the retry check manually
+      simulated.save!(validate: false)
+
+      # Manually trigger the retry check (after_update_commit won't fire since we
+      # created it already in :failed state — we need to poke it)
+      if simulated.retry_eligible?
+        simulated.send(:enqueue_retry_if_needed)
+        redirect_to admin_simple_trade_path(simulated), notice: "Simulated FAK failure created (SimpleTrade ##{simulated.id}). Retry scheduled in #{watcher.market_order_retry_interval_seconds}s."
+      else
+        redirect_to admin_simple_trade_path(simulated), alert: "Simulated trade created but NOT eligible for retry. Check: watcher retry config, event live status, minimum shares."
+      end
+    end
+
+    action_item :test_retry, only: :show, if: proc {
+      resource.market_order_execution? &&
+      resource.copybot_watcher&.market_order_max_retry_attempts.to_i > 0
+    } do
+      link_to "Test Retry", test_retry_admin_simple_trade_path(resource),
+        method: :post,
+        data: { confirm: "This will create a SIMULATED failed trade (no real order placed) to test the retry chain. Proceed?" }
+    end
   end
 
   member_action :sync_order_id, method: :post do
