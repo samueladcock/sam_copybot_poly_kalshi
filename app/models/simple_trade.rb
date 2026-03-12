@@ -3,6 +3,8 @@ class SimpleTrade < ApplicationRecord
 
   belongs_to :copybot_watcher, optional: true
   belongs_to :admin_user
+  belongs_to :parent_trade, class_name: 'SimpleTrade', optional: true
+  has_many :retry_trades, class_name: 'SimpleTrade', foreign_key: :parent_trade_id
 
   # Status enum: expanded for full order lifecycle tracking
   # 0=pending, 1=open (was 'placed'), 2=partially_filled, 3=filled, 5=expired, 6=failed, 7=skipped
@@ -28,12 +30,57 @@ class SimpleTrade < ApplicationRecord
     order_type == 'market'
   end
 
-  after_create :place_bet!, if: :pending?
+  after_create_commit :place_bet!, if: :pending?
   after_create_commit :enqueue_poll_if_needed
+  after_update_commit :enqueue_retry_if_needed
 
   # Check if order is in terminal state (no more polling needed)
   def terminal?
     filled? || expired? || failed? || skipped?
+  end
+
+  # The root trade in a retry chain (the original trade)
+  def root_trade
+    parent_trade || self
+  end
+
+  # The specific FAK error that indicates no liquidity — the only error worth retrying
+  FAK_NO_MATCH_ERROR = "no orders found to match with fak order".freeze
+  SIMULATED_RETRY_MARKER = "[SIMULATED]".freeze
+
+  # True when this trade was created by the test_retry admin action (no real order placed)
+  def simulated_retry?
+    error.to_s.include?(SIMULATED_RETRY_MARKER)
+  end
+
+  # Check if this trade is eligible for a retry attempt
+  def retry_eligible?
+    return false unless market_order_execution?
+    return false unless failed?
+    return false unless copybot_watcher
+
+    # Only retry the specific FAK no-match error (no liquidity at the moment)
+    return false unless error.to_s.downcase.include?(FAK_NO_MATCH_ERROR)
+
+    watcher = copybot_watcher
+    max_attempts = watcher.market_order_max_retry_attempts
+    interval = watcher.market_order_retry_interval_seconds
+    return false unless max_attempts.to_i > 0 && interval.to_i > 0
+
+    # Must not have exhausted retry attempts
+    return false if retry_attempt >= max_attempts
+
+    # Only retry for non-live markets (event hasn't started or no start time)
+    if game_start_time.present? && game_start_time <= Time.current
+      Rails.logger.info("SimpleTrade ##{id}: skipping retry - event is live (started #{((Time.current - game_start_time) / 60.0).round(1)} min ago)")
+      return false
+    end
+
+    # Don't retry if the unfilled portion is below minimum
+    remaining = size.to_f - filled_size.to_f
+    return false if remaining < MINIMUM_SHARES
+
+    true
   end
 
   # Attempt to sync order_id from CLOB API by matching order attributes
@@ -281,6 +328,7 @@ class SimpleTrade < ApplicationRecord
         order_id: order_id_value,
         placed_at: Time.current,
         last_response: response,
+        order_payload: client.last_order_payload,
         last_checked_at: Time.current,
         filled_size: (response['filledSize'] || response['filled'] || 0).to_f,
         avg_fill_price: (response['avgFillPrice'] || 0).to_f,
@@ -290,11 +338,18 @@ class SimpleTrade < ApplicationRecord
       Rails.logger.info("✓ Successfully placed bet for SimpleTrade ##{id} - Order ID: #{order_id_value}, Status: #{initial_status}")
       response
     rescue => e
-      # Update SimpleTrade with failure
-      update!(
-        status: :failed,
-        error: e.message
-      )
+      # Update SimpleTrade with failure — status and error first (must not fail)
+      update!(status: :failed, error: e.message)
+
+      # Try to save debugging data separately so it never blocks the status update
+      begin
+        debug_attrs = {}
+        debug_attrs[:order_payload] = client.last_order_payload if client.last_order_payload
+        debug_attrs[:last_response] = client.last_error_response if client.last_error_response
+        update_columns(debug_attrs) if debug_attrs.any?
+      rescue => debug_err
+        Rails.logger.warn("SimpleTrade ##{id} failed to save debug data: #{debug_err.message}")
+      end
 
       Rails.logger.error("✗ Failed to place bet for SimpleTrade ##{id}: #{e.message}")
       raise
@@ -515,8 +570,20 @@ class SimpleTrade < ApplicationRecord
       if max_position >= 1.0
         user_address = copybot_watcher.polymarket_account&.funder_address
         if user_address.present?
+          # Hybrid position check: query both external API and local records, use the higher value
           client = PolymarketClient.new
-          current_position_value = client.get_market_position_value(user_address, market_data["conditionId"], trade_data[:outcome])
+          api_position_value = client.get_market_position_value(user_address, market_data["conditionId"], trade_data[:outcome])
+
+          # Local tracking: sum active BUY trades for the same condition+outcome on this watcher
+          local_position_value = SimpleTrade
+            .where(copybot_watcher: copybot_watcher, condition_id: market_data["conditionId"], side: 'BUY', clob_token_id: trade_data[:clob_token_id])
+            .where(status: [:pending, :open, :filled, :partially_filled])
+            .sum("size * price")
+            .to_f
+            .round(2)
+
+          current_position_value = [api_position_value, local_position_value].max
+          Rails.logger.info("SimpleTrade: max position check - api: $#{api_position_value.round(2)}, local: $#{local_position_value}, using: $#{current_position_value.round(2)}")
           remaining_capacity = (max_position - current_position_value).round(2)
 
           if remaining_capacity <= 0
@@ -630,6 +697,20 @@ class SimpleTrade < ApplicationRecord
     rescue => e
       Rails.logger.error("Failed to enqueue SimpleTradeOrderPollJob for SimpleTrade #{id}: #{e.message}")
       Rails.logger.error("This usually means the delayed_jobs table doesn't exist. Run: rails db:migrate")
+    end
+  end
+
+  # Enqueue retry job when a market order reaches terminal non-filled state
+  def enqueue_retry_if_needed
+    return unless retry_eligible?
+
+    interval = copybot_watcher.market_order_retry_interval_seconds
+    Rails.logger.info("SimpleTrade ##{id}: scheduling retry in #{interval}s (attempt #{retry_attempt + 1}/#{copybot_watcher.market_order_max_retry_attempts})")
+
+    begin
+      SimpleTradeRetryJob.set(wait: interval.seconds).perform_later(id)
+    rescue => e
+      Rails.logger.error("Failed to enqueue SimpleTradeRetryJob for SimpleTrade #{id}: #{e.message}")
     end
   end
 

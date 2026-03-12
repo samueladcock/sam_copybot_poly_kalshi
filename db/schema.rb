@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.1].define(version: 2026_03_02_140000) do
+ActiveRecord::Schema[7.1].define(version: 2026_03_10_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "plpgsql"
 
@@ -115,12 +115,14 @@ ActiveRecord::Schema[7.1].define(version: 2026_03_02_140000) do
     t.boolean "skip_if_event_live", default: false, null: false
     t.boolean "skip_if_event_upcoming", default: false, null: false
     t.decimal "max_position_value", precision: 10, scale: 2
-    t.boolean "skip_if_event_start_time_unknown", default: false, null: false
     t.integer "max_days_until_event_start"
+    t.boolean "skip_if_event_start_time_unknown", default: false, null: false
     t.boolean "use_game_start_as_expiry", default: false, null: false
     t.string "order_execution_type", default: "limit", null: false
     t.string "execution_platform", default: "polymarket", null: false
     t.index ["execution_platform"], name: "index_copybot_watchers_on_execution_platform"
+    t.integer "market_order_retry_interval_seconds"
+    t.integer "market_order_max_retry_attempts"
     t.index ["polymarket_account_id"], name: "index_copybot_watchers_on_polymarket_account_id"
     t.index ["source_wallet_address"], name: "index_copybot_watchers_on_source_wallet_address"
   end
@@ -340,6 +342,9 @@ ActiveRecord::Schema[7.1].define(version: 2026_03_02_140000) do
     t.datetime "last_checked_at"
     t.string "condition_id"
     t.string "order_type"
+    t.jsonb "order_payload"
+    t.integer "retry_attempt", default: 0, null: false
+    t.bigint "parent_trade_id"
     t.index ["admin_user_id"], name: "index_simple_trades_on_admin_user_id"
     t.index ["api_request_log_id"], name: "index_simple_trades_on_api_request_log_id"
     t.index ["clob_token_id"], name: "index_simple_trades_on_clob_token_id"
@@ -349,6 +354,7 @@ ActiveRecord::Schema[7.1].define(version: 2026_03_02_140000) do
     t.index ["game_start_time"], name: "index_simple_trades_on_game_start_time"
     t.index ["last_checked_at"], name: "index_simple_trades_on_last_checked_at"
     t.index ["order_id"], name: "index_simple_trades_on_order_id"
+    t.index ["parent_trade_id"], name: "index_simple_trades_on_parent_trade_id"
     t.index ["status"], name: "index_simple_trades_on_status"
     t.index ["transaction_hash"], name: "index_simple_trades_on_transaction_hash"
   end
@@ -412,5 +418,6 @@ ActiveRecord::Schema[7.1].define(version: 2026_03_02_140000) do
   add_foreign_key "simple_trades", "admin_users"
   add_foreign_key "simple_trades", "api_request_logs"
   add_foreign_key "simple_trades", "copybot_watchers", on_delete: :nullify
+  add_foreign_key "simple_trades", "simple_trades", column: "parent_trade_id", on_delete: :nullify
   add_foreign_key "wallets", "admin_users"
 end
