@@ -29,6 +29,7 @@ class CopybotWatcher < ApplicationRecord
   validate :validate_copy_size_bounds
   validate :validate_non_negative_integers
   validate :validate_max_days_until_event_start
+  validate :validate_market_order_retry
 
   scope :enabled, -> { where(enabled: true) }
 
@@ -65,6 +66,23 @@ class CopybotWatcher < ApplicationRecord
     val = self.max_days_until_event_start
     return if val.nil?
     errors.add(:max_days_until_event_start, 'must be a positive integer') unless val.is_a?(Integer) && val > 0
+  end
+
+  def validate_market_order_retry
+    interval = market_order_retry_interval_seconds
+    max_attempts = market_order_max_retry_attempts
+
+    # Both must be set together or both nil
+    if interval.present? ^ max_attempts.present?
+      errors.add(:base, 'Market order retry requires both interval and max attempts to be set')
+      return
+    end
+
+    return if interval.nil? && max_attempts.nil?
+
+    errors.add(:market_order_retry_interval_seconds, 'must be >= 1') unless interval.is_a?(Integer) && interval >= 1
+    errors.add(:market_order_max_retry_attempts, 'must be >= 1') unless max_attempts.is_a?(Integer) && max_attempts >= 1
+    errors.add(:order_execution_type, 'must be market to use retry') unless order_execution_market?
   end
 end
 

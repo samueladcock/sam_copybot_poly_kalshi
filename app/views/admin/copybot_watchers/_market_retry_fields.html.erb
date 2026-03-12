@@ -1,0 +1,39 @@
+<ui-state is-market="<%= is_market %>">
+  <li class="input select required" id="copybot_watcher_order_execution_type_input">
+    <label for="copybot_watcher_order_execution_type" class="label">
+      Order execution type<abbr title="required">*</abbr>
+    </label>
+    <select id="copybot_watcher_order_execution_type"
+            name="copybot_watcher[order_execution_type]"
+            ui-change="isMarket = this.value === 'market'; if (!isMarket) { retryFields.querySelectorAll('input').forEach(function(i) { i.value = '' }) }">
+      <option value="limit" <%= 'selected' unless is_market == 'true' %>>limit</option>
+      <option value="market" <%= 'selected' if is_market == 'true' %>>market</option>
+    </select>
+    <p class="inline-hints">Market (FAK): fill immediately at price cap then cancel remainder. Limit (GTD): place order with expiry, wait for fill.</p>
+  </li>
+
+  <div ui-ref="retryFields" ui-class="isMarket ? '' : 'hidden'">
+    <li class="input optional numeric" id="copybot_watcher_market_order_retry_interval_seconds_input">
+      <label for="copybot_watcher_market_order_retry_interval_seconds" class="label">
+        Market order retry interval seconds
+      </label>
+      <input type="number"
+             id="copybot_watcher_market_order_retry_interval_seconds"
+             name="copybot_watcher[market_order_retry_interval_seconds]"
+             value="<%= watcher.market_order_retry_interval_seconds %>"
+             step="1">
+      <p class="inline-hints">Seconds between retry attempts for unfilled market orders. Only applies to non-live markets. Leave blank to disable.</p>
+    </li>
+    <li class="input optional numeric" id="copybot_watcher_market_order_max_retry_attempts_input">
+      <label for="copybot_watcher_market_order_max_retry_attempts" class="label">
+        Market order max retry attempts
+      </label>
+      <input type="number"
+             id="copybot_watcher_market_order_max_retry_attempts"
+             name="copybot_watcher[market_order_max_retry_attempts]"
+             value="<%= watcher.market_order_max_retry_attempts %>"
+             step="1">
+      <p class="inline-hints">Maximum number of retry attempts for unfilled market orders. Leave blank to disable.</p>
+    </li>
+  </div>
+</ui-state>

@@ -1,0 +1,10 @@
+retry_test_account:
+  admin_user: retry_test_admin
+  name: "Retry Test Account"
+  funder_address: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  encrypted_funder_key: "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  api_key: "test_key"
+  api_secret: "test_secret"
+  api_passphrase: "test_pass"
+  signature_type: 1
+  status: 0
