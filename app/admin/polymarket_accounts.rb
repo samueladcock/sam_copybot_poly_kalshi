@@ -1,17 +1,17 @@
 ActiveAdmin.register PolymarketAccount do
-  menu label: -> { inline_svg_tag('heroicons/wallet-outline.svg', class: 'w-4 h-4 mr-1') + 'Trading Accounts' }
-  
+  menu label: -> { inline_svg_tag('heroicons/wallet-outline.svg', class: 'w-4 h-4 mr-1') + 'Polymarket Accounts' }
+
   permit_params :name, :username, :funder_address
-  
-  
+
+
   # Test connection
   member_action :test_connection, method: :post do
     begin
       client = PolymarketClobClient.new(account: resource)
-      
+
       # Test 1: Get on-chain balance
       balances = client.get_balances
-      
+
       # Test 2: Test API credentials by checking auth headers
       api_test_passed = false
       begin
@@ -21,44 +21,44 @@ ActiveAdmin.register PolymarketAccount do
       rescue => e
         Rails.logger.error("API credential test failed: #{e.message}")
       end
-      
+
       if balances
         resource.update(last_connected_at: Time.current)
         usdc_balance = balances['USDC'] || '0'
-        
+
         messages = ["✅ Balance: $#{usdc_balance}"]
         messages << (api_test_passed ? "✅ API credentials valid" : "⚠️ API credentials not configured")
-        
-        redirect_to admin_polymarket_account_path(resource), 
+
+        redirect_to admin_polymarket_account_path(resource),
           notice: messages.join(" | ")
       else
-        redirect_to admin_polymarket_account_path(resource), 
+        redirect_to admin_polymarket_account_path(resource),
           alert: '❌ Failed to fetch balance'
       end
     rescue => e
       # Log full error for debugging
       Rails.logger.error("Connection test failed: #{e.class}: #{e.message}")
       Rails.logger.error(e.backtrace.first(10).join("\n")) if e.backtrace
-      
+
       # Truncate error message to prevent cookie overflow (max 500 chars)
       error_msg = e.message.to_s
       error_msg = error_msg.truncate(500) if error_msg.length > 500
-      
-      redirect_to admin_polymarket_account_path(resource), 
+
+      redirect_to admin_polymarket_account_path(resource),
         alert: "❌ Connection test failed: #{error_msg}"
     end
   end
-  
+
   # Test place bet
   member_action :test_place_bet, method: :post do
     begin
       client = PolymarketClobClient.new(account: resource)
-      
+
       token_id = params[:token_id].to_s
       side     = params[:side].to_s.upcase
       price    = params[:price].to_f
       size     = params[:size].to_f
-      
+
       # Auto-detect negRisk from the selected trade
       trade_id = params[:trade_id]
       neg_risk = false
@@ -70,17 +70,17 @@ ActiveAdmin.register PolymarketAccount do
           token_id = trade&.token_id.to_s
         end
       end
-      
+
       # Validate token_id before attempting to place order
       if token_id.blank? || token_id == '0'
         raise "Missing or invalid token_id for selected trade"
       end
-      
+
       # Validate side
       unless %w[BUY SELL].include?(side)
         raise "Invalid side. Must be BUY or SELL"
       end
-      
+
       result = client.place_bet(
         token_id: token_id,
         side: side,
@@ -88,18 +88,18 @@ ActiveAdmin.register PolymarketAccount do
         size: size,
         neg_risk: neg_risk
       )
-      
-      redirect_to admin_polymarket_account_path(resource), 
+
+      redirect_to admin_polymarket_account_path(resource),
         notice: "✅ Order placed successfully! Order ID: #{result['orderID']}"
     rescue => e
       # Log full error for debugging
       Rails.logger.error("Test place bet failed: #{e.class}: #{e.message}")
       Rails.logger.error(e.backtrace.first(10).join("\n")) if e.backtrace
-      
+
       # Truncate error message to prevent cookie overflow (max 500 chars)
       error_msg = e.message.to_s
       error_msg = error_msg.truncate(500) if error_msg.length > 500
-      
+
       redirect_to admin_polymarket_account_path(resource),
         alert: "❌ Order failed: #{error_msg}"
     end
@@ -187,7 +187,7 @@ ActiveAdmin.register PolymarketAccount do
     end
     actions
   end
-  
+
   show do
     attributes_table do
       row :id
@@ -201,7 +201,7 @@ ActiveAdmin.register PolymarketAccount do
       row :last_connected_at
       row :created_at
     end
-    
+
     # Auto Redeem panel
     panel "Auto Redeem" do
       div style: 'padding: 10px;' do
@@ -287,14 +287,14 @@ ActiveAdmin.register PolymarketAccount do
         begin
           client = PolymarketClobClient.new(account: resource)
           balances = client.get_balances
-          
+
           if balances
             div class: 'balance-display' do
               h3 "💰 Available Funds"
               table_for [balances] do
                 column('USDC') { |b| "$#{b['USDC'] || '0'}" }
               end
-              
+
               div style: 'margin-top: 10px;' do
                 link_to 'Refresh Balance', test_connection_admin_polymarket_account_path(resource),
                   method: :post, class: 'button'
@@ -318,13 +318,13 @@ ActiveAdmin.register PolymarketAccount do
         end
       end
     end
-    
+
     # Test CLOB API Connection panel
     if resource.ready_to_trade?
       panel "🔌 Test CLOB API Connection" do
         div style: 'padding: 10px;' do
           p "Test the connection to Polymarket's CLOB API and refresh balance"
-          
+
           if resource.last_connected_at.present?
             div style: 'background: #e8f5e9; padding: 8px; border-radius: 4px; margin-bottom: 10px;' do
               span style: 'margin: 0; font-size: 13px; color: #2e7d32;' do
@@ -334,15 +334,15 @@ ActiveAdmin.register PolymarketAccount do
               end
             end
           end
-          
+
           div style: 'margin: 15px 0;' do
             link_to '🔄 Test Connection', test_connection_admin_polymarket_account_path(resource),
-              method: :post, 
+              method: :post,
               class: 'button',
               style: 'background: #28a745; color: white; padding: 10px 20px; font-size: 16px;',
               data: { confirm: 'This will test the API connection and refresh your balance. Continue?' }
           end
-          
+
           div style: 'background: #f8f9fa; padding: 10px; border-radius: 4px; margin-top: 10px;' do
             span style: 'margin: 0; font-size: 13px; color: #666;' do
               text_node "✓ Tests wallet balance retrieval"
@@ -355,16 +355,16 @@ ActiveAdmin.register PolymarketAccount do
         end
       end
     end
-    
+
     # Test Place Bet panel
     if resource.ready_to_trade?
       panel "🧪 Test Place Bet" do
         # Get recent trades to copy
         trades = current_admin_user.superadmin? ? PolymarketTrade.order(created_at: :desc).limit(20) : PolymarketTrade.where(admin_user: current_admin_user).order(created_at: :desc).limit(20)
-        
+
         form action: test_place_bet_admin_polymarket_account_path(resource), method: :post do
           input type: 'hidden', name: 'authenticity_token', value: form_authenticity_token
-          
+
           div style: 'margin-bottom: 15px;' do
             label 'Select Trade to Copy:', for: 'trade_select', style: 'display: block; margin-bottom: 5px; font-weight: bold;'
             select id: 'trade_select', style: 'width: 100%; padding: 8px; font-size: 14px;' do
@@ -383,10 +383,10 @@ ActiveAdmin.register PolymarketAccount do
               end
             end
           end
-          
+
           input type: 'hidden', name: 'token_id', id: 'token_id_input'
           input type: 'hidden', name: 'trade_id', id: 'trade_id_input'
-          
+
           div style: 'margin-bottom: 15px;' do
             label 'Side:', for: 'side_input', style: 'display: block; margin-bottom: 5px; font-weight: bold;'
             select name: 'side', id: 'side_input', required: true, style: 'width: 100%; padding: 8px; font-size: 14px;' do
@@ -394,19 +394,19 @@ ActiveAdmin.register PolymarketAccount do
               option 'SELL', value: 'SELL'
             end
           end
-          
+
           div style: 'margin-bottom: 15px;' do
             label 'Price (0.01 - 0.99):', for: 'price_input', style: 'display: block; margin-bottom: 5px; font-weight: bold;'
             input type: 'number', name: 'price', id: 'price_input', step: '0.01', min: '0.01', max: '0.99',
               required: true, placeholder: '0.50', style: 'width: 100%; padding: 8px; font-size: 14px;'
           end
-          
+
           div style: 'margin-bottom: 15px;' do
             label 'Shares:', for: 'size_input', style: 'display: block; margin-bottom: 5px; font-weight: bold;'
             input type: 'number', name: 'size', id: 'size_input', step: '0.1', min: '0.1',
               required: true, placeholder: '10', style: 'width: 100%; padding: 8px; font-size: 14px;'
           end
-          
+
           div id: 'trade_info', style: 'background: #f8f9fa; padding: 10px; margin-bottom: 15px; border-radius: 4px; display: none;' do
             p style: 'margin: 0; font-size: 13px; color: #666;' do
               strong 'Market: '
@@ -421,11 +421,11 @@ ActiveAdmin.register PolymarketAccount do
               span id: 'info_notional', style: 'color: #333;'
             end
           end
-          
-          input type: 'submit', value: '🎲 Place Test Bet', 
+
+          input type: 'submit', value: '🎲 Place Test Bet',
             class: 'button', style: 'background: #5b9bd5; color: white; padding: 10px 20px;'
         end
-        
+
         script do
           raw %{
             const tradeSelect = document.getElementById('trade_select');
@@ -438,11 +438,11 @@ ActiveAdmin.register PolymarketAccount do
             const infoMarket = document.getElementById('info_market');
             const infoOutcome = document.getElementById('info_outcome');
             const infoNotional = document.getElementById('info_notional');
-            
+
             // Update form when trade is selected
             tradeSelect.addEventListener('change', function() {
               const selectedOption = this.options[this.selectedIndex];
-              
+
               if (this.value) {
                 const tokenId = selectedOption.dataset.token_id;
                 const side = selectedOption.dataset.side;
@@ -450,28 +450,28 @@ ActiveAdmin.register PolymarketAccount do
                 const size = selectedOption.dataset.size;
                 const market = selectedOption.dataset.market;
                 const outcome = selectedOption.dataset.outcome;
-                
+
                 tokenIdInput.value = tokenId;
                 tradeIdInput.value = this.value;
                 sideInput.value = side;
                 priceInput.value = parseFloat(price).toFixed(2);
                 sizeInput.value = parseFloat(size).toFixed(1);
-                
+
                 infoMarket.textContent = market;
                 infoOutcome.textContent = outcome;
                 updateNotional();
-                
+
                 tradeInfo.style.display = 'block';
               } else {
                 tokenIdInput.value = '';
                 tradeInfo.style.display = 'none';
               }
             });
-            
+
             // Update notional when price or size changes
             priceInput.addEventListener('input', updateNotional);
             sizeInput.addEventListener('input', updateNotional);
-            
+
             function updateNotional() {
               const price = parseFloat(priceInput.value) || 0;
               const size = parseFloat(sizeInput.value) || 0;
@@ -564,14 +564,14 @@ ActiveAdmin.register PolymarketAccount do
     f.inputs 'Account Details' do
       f.input :name, hint: 'Friendly name (e.g., "Main Trading Account")'
       f.input :username, hint: 'Polymarket username (optional)'
-      f.input :funder_address, 
+      f.input :funder_address,
         hint: 'Your Polymarket PROXY wallet address from your Polymarket profile (0x...) - where your USDC is held (acts as maker in orders)'
       f.input :private_key, as: :password,
         hint: 'Private key for signing orders (0x... - 66 characters). Address derived from this key acts as signer. Encrypted and stored securely.'
     end
     f.actions
   end
-  
+
   controller do
     def scoped_collection
       if current_admin_user.superadmin?
@@ -585,18 +585,18 @@ ActiveAdmin.register PolymarketAccount do
       begin
         # Get private key from params (will be encrypted and stored for order signing)
         private_key = params[:polymarket_account][:private_key]
-        
+
         # Validate private key format
         unless private_key =~ /\A0x[a-fA-F0-9]{64}\z/
           raise "Invalid private key format. Must be 0x followed by 64 hex characters (66 total)"
         end
-        
+
         # Create Eth::Key object from private key
         funder_key = ::Eth::Key.new(priv: private_key)
-        
+
         # Derive API credentials immediately (before saving)
         api_creds = PolymarketAccountCreator.create_or_derive_api_key(funder_key: funder_key)
-        
+
         # Create account with API credentials and encrypted private key
         @polymarket_account = PolymarketAccount.create!(
           admin_user: current_admin_user,
@@ -610,7 +610,7 @@ ActiveAdmin.register PolymarketAccount do
           signature_type: PolymarketAccount::SIGNATURE_TYPE_MAGIC, # Use Magic/email (recommended, not deprecated EOA)
           status: :active  # No approval needed - account is ready immediately
         )
-        
+
         redirect_to admin_polymarket_account_path(@polymarket_account),
           notice: "✅ Account created successfully! API credentials derived and account is active."
       rescue => e
@@ -619,7 +619,7 @@ ActiveAdmin.register PolymarketAccount do
         render :new
       end
     end
-    
+
   end
 end
 

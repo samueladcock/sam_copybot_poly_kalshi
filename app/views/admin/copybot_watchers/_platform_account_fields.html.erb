@@ -1,0 +1,48 @@
+<ui-state platform="<%= platform %>">
+  <li class="input select required" id="copybot_watcher_execution_platform_input">
+    <label for="copybot_watcher_execution_platform" class="label">
+      Execution platform<abbr title="required">*</abbr>
+    </label>
+    <select id="copybot_watcher_execution_platform"
+            name="copybot_watcher[execution_platform]"
+            ui-change="platform = this.value">
+      <option value="polymarket" <%= 'selected' if platform == 'polymarket' %>>polymarket</option>
+      <option value="kalshi" <%= 'selected' if platform == 'kalshi' %>>kalshi</option>
+    </select>
+    <p class="inline-hints">Which platform to execute trades on.</p>
+  </li>
+
+  <div ui-class="platform === 'polymarket' ? '' : 'hidden'">
+    <li class="input select optional" id="copybot_watcher_polymarket_account_id_input">
+      <label for="copybot_watcher_polymarket_account_id" class="label">
+        Trader account (Polymarket)
+      </label>
+      <select id="copybot_watcher_polymarket_account_id"
+              name="copybot_watcher[polymarket_account_id]">
+        <option value=""></option>
+        <% polymarket_accounts.each do |acct| %>
+          <option value="<%= acct.id %>" <%= 'selected' if selected_poly_id == acct.id %>>
+            <%= acct.name.presence || acct.username.presence || "Account ##{acct.id}" %>
+          </option>
+        <% end %>
+      </select>
+    </li>
+  </div>
+
+  <div ui-class="platform === 'kalshi' ? '' : 'hidden'">
+    <li class="input select optional" id="copybot_watcher_kalshi_account_id_input">
+      <label for="copybot_watcher_kalshi_account_id" class="label">
+        Trader account (Kalshi)
+      </label>
+      <select id="copybot_watcher_kalshi_account_id"
+              name="copybot_watcher[kalshi_account_id]">
+        <option value=""></option>
+        <% kalshi_accounts.each do |acct| %>
+          <option value="<%= acct.id %>" <%= 'selected' if selected_kalshi_id == acct.id %>>
+            <%= acct.name.presence || "Account ##{acct.id}" %>
+          </option>
+        <% end %>
+      </select>
+    </li>
+  </div>
+</ui-state>

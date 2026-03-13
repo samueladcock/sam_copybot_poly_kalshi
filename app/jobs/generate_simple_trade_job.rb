@@ -20,7 +20,13 @@ class GenerateSimpleTradeJob < ApplicationJob
     return unless market_data
 
     created_count = 0
-    CopybotWatcher.enabled.where(polymarket_account: log.admin_user.polymarket_accounts).each do |watcher|
+    # Find watchers owned by this admin through either polymarket or kalshi accounts
+    poly_ids = log.admin_user.polymarket_accounts.select(:id)
+    kalshi_ids = log.admin_user.kalshi_accounts.select(:id)
+    watchers = CopybotWatcher.enabled.where(
+      "polymarket_account_id IN (?) OR kalshi_account_id IN (?)", poly_ids, kalshi_ids
+    )
+    watchers.each do |watcher|
       trade_addr = (trade_data[:proxy_wallet] || trade_data[:user]).to_s.downcase
       watcher_addr = watcher.source_wallet_address.to_s.downcase
       next unless watcher_addr == trade_addr

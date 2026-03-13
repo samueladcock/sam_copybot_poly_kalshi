@@ -287,10 +287,9 @@ class SimpleTrade < ApplicationRecord
       return
     end
 
-    # Prototype: Kalshi trades are logged but not executed yet
+    # Kalshi trades are mapped + executed by KalshiMappingJob (needs market_data for mapping)
     if copybot_watcher.platform_kalshi?
-      update!(status: :skipped, error: "Kalshi execution not yet implemented (prototype: mapping only)")
-      Rails.logger.info("SimpleTrade ##{id}: Skipped — Kalshi execution platform (prototype)")
+      Rails.logger.info("SimpleTrade ##{id}: Kalshi platform — deferring to KalshiMappingJob for mapping + execution")
       return
     end
 
@@ -734,7 +733,7 @@ class SimpleTrade < ApplicationRecord
   end
 
   # Compute size from watcher settings (same logic as CopybotWatcherProcessor)
-  MINIMUM_SHARES = 1.0
+  MINIMUM_SHARES = 2.0
 
   def self.compute_size(watcher, source_shares, price, side)
     computed = case watcher.copy_size_mode

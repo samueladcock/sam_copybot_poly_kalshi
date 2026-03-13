@@ -4,12 +4,21 @@ module Kalshi
     base_uri "https://api.elections.kalshi.com/trade-api/v2"
     default_timeout 10
 
-    def initialize(debug: false)
+    # Initialize with optional authentication credentials.
+    # Public endpoints (markets, events, series) work without credentials.
+    # Authenticated endpoints (orders, balance, positions) require api_key + private_key_pem.
+    def initialize(api_key: nil, private_key_pem: nil, debug: false)
+      @api_key = api_key
+      @private_key = OpenSSL::PKey::RSA.new(private_key_pem) if private_key_pem.present?
       @debug = debug
     end
 
-    # Search markets with filters
-    # Returns { markets: [...], cursor: "..." }
+    def authenticated?
+      @api_key.present? && @private_key.present?
+    end
+
+    # ── Public endpoints (no auth required) ──
+
     def get_markets(status: nil, event_ticker: nil, series_ticker: nil, tickers: nil, limit: 100, cursor: nil)
       query = { limit: limit }
       query[:status] = status if status
@@ -31,7 +40,6 @@ module Kalshi
       { "markets" => [], "cursor" => nil }
     end
 
-    # Get a single market by ticker
     def get_market(ticker)
       response = self.class.get("/markets/#{ticker}")
 
@@ -47,7 +55,6 @@ module Kalshi
       nil
     end
 
-    # Search events with filters
     def get_events(status: nil, series_ticker: nil, with_nested_markets: false, limit: 100, cursor: nil)
       query = { limit: limit }
       query[:status] = status if status
@@ -68,8 +75,6 @@ module Kalshi
       { "events" => [], "cursor" => nil }
     end
 
-    # List all series (optionally filtered by category)
-    # Returns array of { "ticker", "title", "category", "tags", ... }
     def list_series(category: nil)
       query = {}
       query[:category] = category if category
@@ -87,7 +92,6 @@ module Kalshi
       []
     end
 
-    # Get orderbook for a market
     def get_orderbook(ticker)
       response = self.class.get("/markets/#{ticker}/orderbook")
 
@@ -102,7 +106,96 @@ module Kalshi
       nil
     end
 
+    # ── Authenticated endpoints ──
+
+    # Place an order on Kalshi.
+    #
+    # @param ticker [String] Market ticker (e.g., "KXNBAGAME-26MAR03PHXSAC-SAC")
+    # @param side [String] "yes" or "no"
+    # @param action [String] "buy" or "sell"
+    # @param type [String] "market" or "limit"
+    # @param count [Integer] Number of contracts
+    # @param yes_price [String] Price in dollars with 4 decimals (e.g., "0.6500")
+    # @param time_in_force [String] "gtc", "ioc", or "fok" (default: "fok")
+    #
+    # @return [Hash] Order response with "order" key, or nil on error
+    def place_order(ticker:, side:, action:, type:, count:, yes_price: nil, time_in_force: "fok")
+      body = {
+        ticker: ticker,
+        side: side,
+        action: action,
+        type: type,
+        count: count
+      }
+      body[:yes_price] = yes_price if yes_price
+      body[:time_in_force] = time_in_force
+
+      response = authenticated_request(:post, "/portfolio/orders", body: body)
+
+      unless response.success?
+        log_debug("Place order error: #{response.code} - #{response.body}")
+        return { "error" => response.parsed_response || response.body.to_s }
+      end
+
+      response.parsed_response
+    end
+
+    # Get an order by ID
+    def get_order(order_id)
+      response = authenticated_request(:get, "/portfolio/orders/#{order_id}")
+      return nil unless response.success?
+      response.parsed_response&.dig("order")
+    end
+
+    # Get account balance
+    def get_balance
+      response = authenticated_request(:get, "/portfolio/balance")
+      return nil unless response.success?
+      response.parsed_response&.dig("balance")
+    end
+
+    # Get open positions
+    def get_positions(ticker: nil, limit: 100)
+      query = { limit: limit }
+      query[:ticker] = ticker if ticker
+
+      response = authenticated_request(:get, "/portfolio/positions", query: query)
+      return nil unless response.success?
+      response.parsed_response
+    end
+
     private
+
+    # Build and sign an authenticated request using RSA-PSS.
+    # Kalshi requires: KALSHI-ACCESS-KEY, KALSHI-ACCESS-TIMESTAMP, KALSHI-ACCESS-SIGNATURE
+    def authenticated_request(method, path, body: nil, query: nil)
+      raise "Kalshi::Client not authenticated (missing api_key or private_key)" unless authenticated?
+
+      timestamp = Time.now.utc.iso8601
+      # Signature message: timestamp + method + path
+      full_path = "/trade-api/v2#{path}"
+      full_path += "?#{URI.encode_www_form(query)}" if query&.any?
+      message = "#{timestamp}#{method.to_s.upcase}#{full_path}"
+      message += body.to_json if body
+
+      signature = Base64.strict_encode64(
+        @private_key.sign_pss("SHA256", message, salt_length: :auto, mgf1_hash: "SHA256")
+      )
+
+      headers = {
+        "KALSHI-ACCESS-KEY" => @api_key,
+        "KALSHI-ACCESS-TIMESTAMP" => timestamp,
+        "KALSHI-ACCESS-SIGNATURE" => signature,
+        "Content-Type" => "application/json",
+        "Accept" => "application/json"
+      }
+
+      opts = { headers: headers }
+      opts[:query] = query if query&.any?
+      opts[:body] = body.to_json if body
+
+      self.class.send(method, path, opts)
+    end
 
     def log_debug(message)
       Rails.logger.debug("Kalshi::Client: #{message}") if @debug
