@@ -122,7 +122,10 @@ ActiveAdmin.register SimpleTrade do
     end
     column 'Filled $', :filled_value do |trade|
       if trade.filled_size && trade.filled_size > 0
-        if trade.order_type == 'market'
+        if trade.copybot_watcher&.platform_kalshi? && trade.amount_usdc && trade.amount_usdc > 0
+          # Kalshi: use actual fill cost from API response (taker/maker_fill_cost_dollars)
+          number_to_currency(trade.amount_usdc)
+        elsif trade.order_type == 'market'
           number_to_currency(trade.size * trade.price)
         elsif trade.price
           number_to_currency(trade.filled_size * trade.price)
@@ -224,7 +227,9 @@ ActiveAdmin.register SimpleTrade do
       end
       row 'Filled Value' do |trade|
         if trade.filled_size && trade.filled_size > 0
-          if trade.order_type == 'market'
+          if trade.copybot_watcher&.platform_kalshi? && trade.amount_usdc && trade.amount_usdc > 0
+            number_to_currency(trade.amount_usdc)
+          elsif trade.order_type == 'market'
             number_to_currency(trade.size * trade.price)
           elsif trade.price
             number_to_currency(trade.filled_size * trade.price)
@@ -483,7 +488,9 @@ ActiveAdmin.register SimpleTrade do
     end
     column :filled_value do |trade|
       if trade.filled_size && trade.filled_size > 0
-        if trade.order_type == 'market'
+        if trade.copybot_watcher&.platform_kalshi? && trade.amount_usdc && trade.amount_usdc > 0
+          trade.amount_usdc.round(6)
+        elsif trade.order_type == 'market'
           (trade.size * trade.price).round(6)
         elsif trade.price
           (trade.filled_size * trade.price).round(6)

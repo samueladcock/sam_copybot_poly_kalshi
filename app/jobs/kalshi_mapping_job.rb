@@ -101,7 +101,7 @@ class KalshiMappingJob < ApplicationJob
     count = [count, 1].max
 
     # Time in force from watcher settings
-    time_in_force = watcher.order_execution_market? ? "fill_or_kill" : "good_till_canceled"
+    time_in_force = watcher.order_execution_market? ? "immediate_or_cancel" : "good_till_canceled"
 
     kalshi_ticker = mapping_result[:kalshi_ticker]
 
@@ -174,7 +174,7 @@ class KalshiMappingJob < ApplicationJob
         error: nil
       }
       update_attrs[:avg_fill_price] = avg_price if avg_price
-      update_attrs[:amount_usdc] = (filled * (avg_price || simple_trade.price.to_f)).round(6) if filled > 0
+      update_attrs[:amount_usdc] = fill_cost > 0 ? fill_cost.round(6) : nil
 
       simple_trade.update!(update_attrs)
       Rails.logger.info("KalshiMappingJob: Order #{initial_status} for SimpleTrade ##{simple_trade.id} — Order ID: #{order_id} (filled: #{filled}/#{initial})")

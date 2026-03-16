@@ -125,7 +125,7 @@ module Kalshi
     # @param time_in_force [String] "fill_or_kill", "good_till_canceled", or "immediate_or_cancel"
     #
     # @return [Hash] Order response with "order" key, or nil on error
-    def place_order(ticker:, side:, action:, count:, yes_price: nil, time_in_force: "fill_or_kill")
+    def place_order(ticker:, side:, action:, count:, yes_price: nil, time_in_force: "immediate_or_cancel")
       body = {
         ticker: ticker,
         side: side,

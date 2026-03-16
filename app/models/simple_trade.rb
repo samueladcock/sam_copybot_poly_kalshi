@@ -567,22 +567,12 @@ class SimpleTrade < ApplicationRecord
     if trade_data[:side].to_s.upcase == 'BUY' && copybot_watcher.max_position_value.present?
       max_position = copybot_watcher.max_position_value.to_f
       if max_position >= 1.0
-        user_address = copybot_watcher.polymarket_account&.funder_address
-        if user_address.present?
-          # Hybrid position check: query both external API and local records, use the higher value
-          client = PolymarketClient.new
-          api_position_value = client.get_market_position_value(user_address, market_data["conditionId"], trade_data[:outcome])
+        current_position_value = compute_current_position_value(
+          copybot_watcher, market_data, trade_data
+        )
 
-          # Local tracking: sum active BUY trades for the same condition+outcome on this watcher
-          local_position_value = SimpleTrade
-            .where(copybot_watcher: copybot_watcher, condition_id: market_data["conditionId"], side: 'BUY', clob_token_id: trade_data[:clob_token_id])
-            .where(status: [:pending, :open, :filled, :partially_filled])
-            .sum("size * price")
-            .to_f
-            .round(2)
-
-          current_position_value = [api_position_value, local_position_value].max
-          Rails.logger.info("SimpleTrade: max position check - api: $#{api_position_value.round(2)}, local: $#{local_position_value}, using: $#{current_position_value.round(2)}")
+        if current_position_value
+          Rails.logger.info("SimpleTrade: max position check - current: $#{current_position_value.round(2)}, max: $#{max_position.round(2)}")
           remaining_capacity = (max_position - current_position_value).round(2)
 
           if remaining_capacity <= 0
@@ -730,6 +720,62 @@ class SimpleTrade < ApplicationRecord
   def self.apply_sell_slippage(source_price, slippage_cents)
     return source_price unless slippage_cents.is_a?(Integer)
     (source_price.to_f - (slippage_cents.to_i / 100.0)).clamp(0.01, 0.99)
+  end
+
+  # Compute current position value for max_position_value check.
+  # Uses platform-specific API + local DB records, returns the higher value.
+  # Returns nil if position can't be determined (skip the check).
+  def self.compute_current_position_value(watcher, market_data, trade_data)
+    # Local tracking: sum active BUY trades for the same condition+outcome on this watcher
+    local_position_value = SimpleTrade
+      .where(copybot_watcher: watcher, condition_id: market_data["conditionId"], side: 'BUY', clob_token_id: trade_data[:clob_token_id])
+      .where(status: [:pending, :open, :filled, :partially_filled])
+      .sum("size * price")
+      .to_f
+      .round(2)
+
+    if watcher.platform_kalshi?
+      # Kalshi: use positions API if available, otherwise local-only
+      api_position_value = 0.0
+      begin
+        kalshi_account = watcher.kalshi_account
+        if kalshi_account&.ready_to_trade?
+          # Check if there's a mapped ticker for this condition
+          mapping = MarketMappingAttempt.where(
+            poly_condition_id: market_data["conditionId"],
+            matched: true
+          ).order(created_at: :desc).first
+
+          if mapping&.kalshi_ticker
+            positions = kalshi_account.client.get_positions(ticker: mapping.kalshi_ticker)
+            if positions&.dig("market_positions")
+              positions["market_positions"].each do |pos|
+                # Kalshi position value = count * avg price in dollars
+                count = pos["total_traded"].to_f
+                # Use market_exposure (total $ at risk) as position value
+                api_position_value += pos["market_exposure"].to_f
+              end
+            end
+          end
+        end
+      rescue => e
+        Rails.logger.warn("SimpleTrade: Kalshi position check failed: #{e.message}")
+      end
+
+      [api_position_value, local_position_value].max
+    else
+      # Polymarket: use funder address + Polymarket API
+      user_address = watcher.polymarket_account&.funder_address
+      return local_position_value unless user_address.present?
+
+      api_position_value = PolymarketClient.new.get_market_position_value(
+        user_address, market_data["conditionId"], trade_data[:outcome]
+      )
+
+      current = [api_position_value, local_position_value].max
+      Rails.logger.info("SimpleTrade: max position check - api: $#{api_position_value.round(2)}, local: $#{local_position_value}, using: $#{current.round(2)}")
+      current
+    end
   end
 
   # Compute size from watcher settings (same logic as CopybotWatcherProcessor)

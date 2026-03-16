@@ -310,8 +310,7 @@ class SimpleTradeOrderPollJob < ApplicationJob
       error: error_field
     }
     update_attrs[:avg_fill_price] = avg_price if avg_price
-    filled_value = calculate_filled_value(filled, trade.price)
-    update_attrs[:amount_usdc] = filled_value if filled_value
+    update_attrs[:amount_usdc] = fill_cost > 0 ? fill_cost.round(6) : nil
     trade.update!(update_attrs)
 
     # Re-enqueue while order is still active (resting on the book)
