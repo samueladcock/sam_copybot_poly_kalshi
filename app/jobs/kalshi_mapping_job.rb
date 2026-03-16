@@ -100,9 +100,8 @@ class KalshiMappingJob < ApplicationJob
     count = simple_trade.size.to_i
     count = [count, 1].max
 
-    # Order type from watcher settings
-    order_type = watcher.order_execution_market? ? "market" : "limit"
-    time_in_force = watcher.order_execution_market? ? "fok" : "gtc"
+    # Time in force from watcher settings
+    time_in_force = watcher.order_execution_market? ? "fill_or_kill" : "good_till_canceled"
 
     kalshi_ticker = mapping_result[:kalshi_ticker]
 
@@ -113,19 +112,17 @@ class KalshiMappingJob < ApplicationJob
       side: side,
       yes_price: yes_price,
       count: count,
-      type: order_type,
       time_in_force: time_in_force,
       confidence: mapping_result[:confidence],
       match_method: mapping_result[:match_method]
     }
 
-    Rails.logger.info("KalshiMappingJob: Placing #{action} #{count} contracts on #{kalshi_ticker} at #{yes_price}¢ (#{order_type}/#{time_in_force})")
+    Rails.logger.info("KalshiMappingJob: Placing #{action} #{count} contracts on #{kalshi_ticker} at #{yes_price}¢ (#{time_in_force})")
 
     response = client.place_order(
       ticker: kalshi_ticker,
       side: side,
       action: action,
-      type: order_type,
       count: count,
       yes_price: yes_price,
       time_in_force: time_in_force
@@ -144,16 +141,43 @@ class KalshiMappingJob < ApplicationJob
       order = response&.dig("order") || response
       order_id = order&.dig("order_id") || order&.dig("id")
 
-      simple_trade.update!(
-        status: :open,
+      # Map Kalshi order status to SimpleTrade status
+      raw_status = order&.dig("status").to_s.downcase
+      filled = order&.dig("fill_count_fp").to_f
+      initial = order&.dig("initial_count_fp").to_f
+
+      initial_status = case raw_status
+      when "executed"
+        :filled
+      when "canceled"
+        filled > 0 && filled < initial ? :partially_filled : :expired
+      when "resting"
+        filled > 0 ? :partially_filled : :open
+      else
+        :open
+      end
+
+      # Extract fill cost for avg_fill_price
+      taker_cost = order&.dig("taker_fill_cost_dollars").to_f
+      maker_cost = order&.dig("maker_fill_cost_dollars").to_f
+      fill_cost = [taker_cost, maker_cost].max
+      avg_price = filled > 0 ? (fill_cost / filled).round(6) : nil
+
+      update_attrs = {
+        status: initial_status,
         order_id: order_id,
         placed_at: Time.current,
         order_payload: order_payload,
         last_response: response,
         last_checked_at: Time.current,
+        filled_size: filled > 0 ? filled : nil,
         error: nil
-      )
-      Rails.logger.info("KalshiMappingJob: Order placed for SimpleTrade ##{simple_trade.id} — Order ID: #{order_id}")
+      }
+      update_attrs[:avg_fill_price] = avg_price if avg_price
+      update_attrs[:amount_usdc] = (filled * (avg_price || simple_trade.price.to_f)).round(6) if filled > 0
+
+      simple_trade.update!(update_attrs)
+      Rails.logger.info("KalshiMappingJob: Order #{initial_status} for SimpleTrade ##{simple_trade.id} — Order ID: #{order_id} (filled: #{filled}/#{initial})")
     end
   rescue => e
     simple_trade.update!(status: :failed, error: "Kalshi execution error: #{e.message}".truncate(1000))

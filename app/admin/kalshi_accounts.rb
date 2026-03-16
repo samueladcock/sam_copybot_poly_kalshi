@@ -1,7 +1,7 @@
 ActiveAdmin.register KalshiAccount do
   menu label: -> { inline_svg_tag('heroicons/key-outline.svg', class: 'w-4 h-4 mr-1') + 'Kalshi Accounts' }
 
-  permit_params :name, :api_key, :encrypted_private_key
+  permit_params :name, :api_key, :encrypted_private_key, :environment
 
   actions :all
 
@@ -19,6 +19,9 @@ ActiveAdmin.register KalshiAccount do
     column :api_key do |a|
       code a.api_key&.truncate(20)
     end
+    column :environment do |a|
+      status_tag a.environment, class: a.environment == 'production' ? 'ok' : 'warning'
+    end
     column :status do |a|
       status_tag a.status
     end
@@ -35,16 +38,55 @@ ActiveAdmin.register KalshiAccount do
       row :api_key do |a|
         code a.api_key
       end
+      row :environment do |a|
+        status_tag a.environment, class: a.environment == 'production' ? 'ok' : 'warning'
+      end
       row :status
       row :last_connected_at
       row :created_at
+    end
+
+    # Account Balance panel
+    if resource.ready_to_trade?
+      panel "Account Balance" do
+        begin
+          balance_cents = resource.client.get_balance
+          if balance_cents
+            dollars = (balance_cents.to_f / 100.0).round(2)
+            div class: 'balance-display' do
+              h3 "Available Funds"
+              table_for [{ usdc: dollars }] do
+                column('Balance') { |b| "$#{b[:usdc]}" }
+              end
+              div style: 'margin-top: 10px;' do
+                link_to 'Refresh', test_connection_admin_kalshi_account_path(resource),
+                  method: :post, class: 'button'
+              end
+            end
+          else
+            div do
+              status_tag 'Unable to fetch balance', class: 'error'
+              br
+              link_to 'Test Connection', test_connection_admin_kalshi_account_path(resource),
+                method: :post, class: 'button'
+            end
+          end
+        rescue => e
+          div do
+            status_tag 'Error', class: 'error'
+            para e.message.to_s.truncate(200)
+            link_to 'Test Connection', test_connection_admin_kalshi_account_path(resource),
+              method: :post, class: 'button'
+          end
+        end
+      end
     end
 
     # Test connection panel
     if resource.ready_to_trade?
       panel "Test Connection" do
         div style: 'padding: 10px;' do
-          para "Test the connection to Kalshi's API and check account balance."
+          para "Test the connection to Kalshi's API and refresh balance."
 
           if resource.last_connected_at.present?
             div style: 'background: #e8f5e9; padding: 8px; border-radius: 4px; margin-bottom: 10px;' do
@@ -61,7 +103,7 @@ ActiveAdmin.register KalshiAccount do
               method: :post,
               class: 'button',
               style: 'background: #28a745; color: white; padding: 10px 20px; font-size: 14px;',
-              data: { confirm: 'Test the API connection and check balance?' }
+              data: { confirm: 'Test the API connection and refresh balance?' }
           end
         end
       end
@@ -80,6 +122,7 @@ ActiveAdmin.register KalshiAccount do
   form do |f|
     f.inputs 'Account Details' do
       f.input :name, hint: 'Friendly name (e.g., "Main Kalshi Account")'
+      f.input :environment, as: :select, collection: %w[production demo], include_blank: false, hint: 'Demo for testing, production for live trading.'
       f.input :api_key, hint: 'Kalshi API key from your account settings'
       f.input :encrypted_private_key, as: :text,
         hint: 'RSA private key (PEM format) shown when generating an API key in the Kalshi platform. Encrypted and stored securely.',

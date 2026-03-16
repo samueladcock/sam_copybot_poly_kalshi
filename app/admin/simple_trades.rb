@@ -239,6 +239,10 @@ ActiveAdmin.register SimpleTrade do
         trade.expiration_epoch ? Time.at(trade.expiration_epoch).utc : nil
       end
       row :game_start_time
+      row "Execution Platform" do |trade|
+        platform = trade.copybot_watcher&.execution_platform || "polymarket"
+        status_tag platform, class: platform == "kalshi" ? "warning" : "ok"
+      end
       row :copybot_watcher
       row :admin_user
       row 'Funder Address' do |trade|
@@ -290,7 +294,7 @@ ActiveAdmin.register SimpleTrade do
       end
     end
 
-    panel 'Order Payload (Submitted to Polymarket)' do
+    panel "Order Payload (Submitted to #{resource.copybot_watcher&.platform_kalshi? ? 'Kalshi' : 'Polymarket'})" do
       if resource.order_payload
         pre JSON.pretty_generate(resource.order_payload)
       else

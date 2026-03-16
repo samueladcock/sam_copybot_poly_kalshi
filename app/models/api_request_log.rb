@@ -73,12 +73,18 @@ class ApiRequestLog < ApplicationRecord
     return nil unless market_data
 
     created_count = 0
-    CopybotWatcher.enabled.where(polymarket_account: admin_user.polymarket_accounts).each do |watcher|
+    # Find watchers owned by this admin through either polymarket or kalshi accounts
+    poly_ids = admin_user.polymarket_accounts.select(:id)
+    kalshi_ids = admin_user.kalshi_accounts.select(:id)
+    watchers = CopybotWatcher.enabled.where(
+      "polymarket_account_id IN (?) OR kalshi_account_id IN (?)", poly_ids, kalshi_ids
+    )
+    watchers.each do |watcher|
       trade_addr = (trade_data[:proxy_wallet] || trade_data[:user]).to_s.downcase
       watcher_addr = watcher.source_wallet_address.to_s.downcase
       next unless watcher_addr == trade_addr
 
-      SimpleTrade.create_from_trade_and_market_data(
+      simple_trade = SimpleTrade.create_from_trade_and_market_data(
         api_request_log: self,
         trade_data: trade_data,
         market_data: market_data,
@@ -86,6 +92,11 @@ class ApiRequestLog < ApplicationRecord
         admin_user: admin_user
       )
       created_count += 1
+
+      # Enqueue Kalshi mapping + execution for Kalshi-targeted watchers
+      if simple_trade&.persisted? && watcher.platform_kalshi?
+        KalshiMappingJob.perform_later(simple_trade.id, market_data.to_json)
+      end
     end
 
     # No CopybotWatcher handles this trade — delete the log

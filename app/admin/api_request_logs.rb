@@ -8,8 +8,8 @@ ActiveAdmin.register ApiRequestLog do
   actions :all, except: []
 
   # Scopes to filter trade types
-  scope :all
-  scope 'Polymarket Trades', :polymarket_transactions, default: true
+  scope :all, default: true
+  scope 'Polymarket Trades', :polymarket_transactions
 
   # Add or remove filters to toggle their visibility
   filter :id

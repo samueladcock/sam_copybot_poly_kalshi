@@ -17,6 +17,7 @@ class KalshiAccount < ApplicationRecord
     @client ||= Kalshi::Client.new(
       api_key: api_key,
       private_key_pem: encrypted_private_key,
+      environment: environment || "production",
       debug: false
     )
   end
@@ -28,7 +29,9 @@ class KalshiAccount < ApplicationRecord
       balance = client.get_balance
       if balance
         update(last_connected_at: Time.current, status: :active)
-        { success: true, balance: balance, message: "Connected! Balance: $#{balance}" }
+        # Kalshi returns balance in cents
+        dollars = (balance.to_f / 100.0).round(2)
+        { success: true, balance: balance, balance_dollars: dollars, message: "Connected! Balance: $#{dollars}" }
       else
         { success: false, error: "No response from API" }
       end

@@ -13,6 +13,12 @@ class SimpleTradeOrderPollJob < ApplicationJob
       return
     end
 
+    # Route to platform-specific polling
+    if trade.copybot_watcher.platform_kalshi?
+      poll_kalshi_order(trade)
+      return
+    end
+
     account = trade.copybot_watcher.polymarket_account
     client = PolymarketClobClient.new(account: account)
 
@@ -233,6 +239,91 @@ class SimpleTradeOrderPollJob < ApplicationJob
   end
 
   private
+
+  # Poll a Kalshi order for status updates.
+  # Kalshi statuses: "resting" (open), "canceled", "executed" (filled)
+  # Fill fields: fill_count_fp, remaining_count_fp, initial_count_fp (fixed-point strings like "10.00")
+  def poll_kalshi_order(trade)
+    kalshi_account = trade.copybot_watcher.kalshi_account
+    unless kalshi_account&.ready_to_trade?
+      trade.update(error: "Cannot poll: Kalshi account not ready", last_checked_at: Time.current)
+      return
+    end
+
+    client = kalshi_account.client
+    order = client.get_order(trade.order_id)
+
+    unless order
+      # Grace period for recently placed orders
+      if trade.placed_at && trade.placed_at > 30.seconds.ago
+        Rails.logger.info("SimpleTrade ##{trade.id} Kalshi order just placed, waiting")
+        trade.update(last_checked_at: Time.current)
+        safe_enqueue(10.seconds, trade.id)
+        return
+      end
+
+      # Order not found after grace period
+      if trade.placed_at && trade.placed_at < 2.minutes.ago
+        trade.update!(status: :expired, last_checked_at: Time.current, error: "Kalshi order not found")
+      else
+        trade.update(last_checked_at: Time.current)
+        safe_enqueue(15.seconds, trade.id)
+      end
+      return
+    end
+
+    raw_status = order["status"].to_s.downcase
+    filled = order["fill_count_fp"].to_f
+    remaining = order["remaining_count_fp"].to_f
+    initial = order["initial_count_fp"].to_f
+    original_size = initial > 0 ? initial : trade.size.to_f
+
+    # Map Kalshi status to our enum
+    status = case raw_status
+    when "resting"
+      filled > 0 && filled < original_size ? :partially_filled : :open
+    when "executed"
+      :filled
+    when "canceled"
+      determine_terminal_status(filled, original_size, expired_by_epoch: false, api_status: :expired)
+    else
+      trade.status.to_sym
+    end
+
+    # Build cost info from Kalshi response (dollar strings)
+    taker_cost = order["taker_fill_cost_dollars"].to_f
+    maker_cost = order["maker_fill_cost_dollars"].to_f
+    fill_cost = [taker_cost, maker_cost].max
+    avg_price = filled > 0 ? (fill_cost / filled).round(6) : nil
+
+    error_field = nil
+    if status == :expired || (status == :partially_filled && raw_status == "canceled")
+      error_field = "Kalshi order #{raw_status}"
+      error_field += " (filled: #{filled}/#{original_size})" if filled > 0
+    end
+
+    update_attrs = {
+      status: status,
+      filled_size: filled,
+      last_response: order,
+      last_checked_at: Time.current,
+      error: error_field
+    }
+    update_attrs[:avg_fill_price] = avg_price if avg_price
+    filled_value = calculate_filled_value(filled, trade.price)
+    update_attrs[:amount_usdc] = filled_value if filled_value
+    trade.update!(update_attrs)
+
+    # Re-enqueue while order is still active (resting on the book)
+    if raw_status == "resting"
+      safe_enqueue(15.seconds, trade.id)
+    end
+
+    Rails.logger.info("SimpleTrade ##{trade.id} Kalshi poll: #{raw_status} → #{status} (filled: #{filled}/#{original_size})")
+  rescue => e
+    Rails.logger.error("SimpleTrade ##{trade.id} Kalshi poll error: #{e.message}")
+    trade.update(error: "Kalshi poll error: #{e.message}", last_checked_at: Time.current)
+  end
 
   def safe_enqueue(wait_time, simple_trade_id)
     self.class.set(wait: wait_time).perform_later(simple_trade_id)
