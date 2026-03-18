@@ -296,16 +296,17 @@ class SimpleTrade < ApplicationRecord
       return
     end
 
-    # Kalshi trades: enqueue mapping + execution job (runs after transaction commits via after_create_commit)
+    # Kalshi trades: run mapping + execution synchronously (same as Polymarket's direct placement).
+    # Runs in after_create_commit so the transaction is already committed.
     if copybot_watcher.platform_kalshi?
       market_data = api_request_log&.extract_market_data!&.first
-      if market_data
-        Rails.logger.info("SimpleTrade ##{id}: Kalshi platform — enqueuing KalshiMappingJob")
-        KalshiMappingJob.perform_later(id, market_data.to_json)
-      else
-        update!(status: :failed, error: "Cannot map Kalshi trade: no market data available")
-        Rails.logger.error("SimpleTrade ##{id}: Kalshi platform — no market data for mapping")
+      unless market_data
+        update!(status: :failed, error: "Kalshi trade failed: no market data available from webhook")
+        Rails.logger.error("SimpleTrade ##{id}: Kalshi — no market data for mapping")
+        return
       end
+      Rails.logger.info("SimpleTrade ##{id}: Kalshi platform — running mapping + execution")
+      KalshiMappingJob.perform_now(id, market_data.to_json)
       return
     end
 
