@@ -100,8 +100,16 @@ class KalshiMappingJob < ApplicationJob
     count = simple_trade.size.to_i
     count = [count, 1].max
 
-    # Time in force from watcher settings
-    time_in_force = watcher.order_execution_market? ? "immediate_or_cancel" : "good_till_canceled"
+    # Time in force and expiration from watcher settings
+    # Market orders (IOC) fill immediately — no expiration needed
+    # Limit orders (GTC) use expiration_ts if the watcher computed one
+    if watcher.order_execution_market?
+      time_in_force = "immediate_or_cancel"
+      expiration_ts = nil
+    else
+      time_in_force = "good_till_canceled"
+      expiration_ts = simple_trade.expiration_epoch if simple_trade.expiration_epoch.present?
+    end
 
     kalshi_ticker = mapping_result[:kalshi_ticker]
 
@@ -113,11 +121,13 @@ class KalshiMappingJob < ApplicationJob
       yes_price: yes_price,
       count: count,
       time_in_force: time_in_force,
+      expiration_ts: expiration_ts,
       confidence: mapping_result[:confidence],
       match_method: mapping_result[:match_method]
-    }
+    }.compact
 
-    Rails.logger.info("KalshiMappingJob: Placing #{action} #{count} contracts on #{kalshi_ticker} at #{yes_price}¢ (#{time_in_force})")
+    expiry_info = expiration_ts ? " exp=#{Time.at(expiration_ts)}" : ""
+    Rails.logger.info("KalshiMappingJob: Placing #{action} #{count} contracts on #{kalshi_ticker} at #{yes_price}¢ (#{time_in_force}#{expiry_info})")
 
     response = client.place_order(
       ticker: kalshi_ticker,
@@ -125,7 +135,8 @@ class KalshiMappingJob < ApplicationJob
       action: action,
       count: count,
       yes_price: yes_price,
-      time_in_force: time_in_force
+      time_in_force: time_in_force,
+      expiration_ts: expiration_ts
     )
 
     if response&.dig("error")
@@ -163,6 +174,14 @@ class KalshiMappingJob < ApplicationJob
       fill_cost = [taker_cost, maker_cost].max
       avg_price = filled > 0 ? (fill_cost / filled).round(6) : nil
 
+      # Set error for canceled IOC orders with no fill (enables retry)
+      error_msg = nil
+      if raw_status == "canceled" && filled == 0
+        error_msg = "Kalshi order canceled (no fill — no liquidity at submitted price)"
+      elsif raw_status == "canceled" && filled > 0 && filled < initial
+        error_msg = "Kalshi order canceled (partially filled: #{filled}/#{initial})"
+      end
+
       update_attrs = {
         status: initial_status,
         order_id: order_id,
@@ -171,7 +190,7 @@ class KalshiMappingJob < ApplicationJob
         last_response: response,
         last_checked_at: Time.current,
         filled_size: filled > 0 ? filled : nil,
-        error: nil
+        error: error_msg
       }
       update_attrs[:avg_fill_price] = avg_price if avg_price
       update_attrs[:amount_usdc] = fill_cost > 0 ? fill_cost.round(6) : nil

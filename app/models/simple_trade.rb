@@ -46,6 +46,8 @@ class SimpleTrade < ApplicationRecord
 
   # The specific FAK error that indicates no liquidity — the only error worth retrying
   FAK_NO_MATCH_ERROR = "no orders found to match with fak order".freeze
+  # Kalshi IOC orders that get canceled with no fill indicate no liquidity
+  KALSHI_IOC_NO_FILL_ERROR = "kalshi order canceled".freeze
   SIMULATED_RETRY_MARKER = "[SIMULATED]".freeze
 
   # True when this trade was created by the test_retry admin action (no real order placed)
@@ -56,11 +58,18 @@ class SimpleTrade < ApplicationRecord
   # Check if this trade is eligible for a retry attempt
   def retry_eligible?
     return false unless market_order_execution?
-    return false unless failed?
     return false unless copybot_watcher
 
-    # Only retry the specific FAK no-match error (no liquidity at the moment)
-    return false unless error.to_s.downcase.include?(FAK_NO_MATCH_ERROR)
+    # Platform-specific retry eligibility:
+    # - Polymarket: failed with FAK no-match error
+    # - Kalshi: expired with IOC canceled (no fill)
+    if copybot_watcher.platform_kalshi?
+      return false unless expired?
+      return false unless error.to_s.downcase.include?(KALSHI_IOC_NO_FILL_ERROR)
+    else
+      return false unless failed?
+      return false unless error.to_s.downcase.include?(FAK_NO_MATCH_ERROR)
+    end
 
     watcher = copybot_watcher
     max_attempts = watcher.market_order_max_retry_attempts

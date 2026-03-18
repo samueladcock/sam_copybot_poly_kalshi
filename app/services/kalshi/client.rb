@@ -123,9 +123,10 @@ module Kalshi
     # @param count [Integer] Number of contracts
     # @param yes_price [Integer] Price in cents (1-99)
     # @param time_in_force [String] "fill_or_kill", "good_till_canceled", or "immediate_or_cancel"
+    # @param expiration_ts [Integer, nil] Unix timestamp for order expiration (used with good_till_canceled)
     #
     # @return [Hash] Order response with "order" key, or nil on error
-    def place_order(ticker:, side:, action:, count:, yes_price: nil, time_in_force: "immediate_or_cancel")
+    def place_order(ticker:, side:, action:, count:, yes_price: nil, time_in_force: "immediate_or_cancel", expiration_ts: nil)
       body = {
         ticker: ticker,
         side: side,
@@ -134,6 +135,7 @@ module Kalshi
       }
       body[:yes_price] = yes_price if yes_price
       body[:time_in_force] = time_in_force
+      body[:expiration_ts] = expiration_ts if expiration_ts
 
       response = authenticated_request(:post, "/portfolio/orders", body: body)
 
