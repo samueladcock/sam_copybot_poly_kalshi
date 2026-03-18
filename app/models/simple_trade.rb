@@ -296,9 +296,16 @@ class SimpleTrade < ApplicationRecord
       return
     end
 
-    # Kalshi trades are mapped + executed by KalshiMappingJob (needs market_data for mapping)
+    # Kalshi trades: enqueue mapping + execution job (runs after transaction commits via after_create_commit)
     if copybot_watcher.platform_kalshi?
-      Rails.logger.info("SimpleTrade ##{id}: Kalshi platform — deferring to KalshiMappingJob for mapping + execution")
+      market_data = api_request_log&.extract_market_data!&.first
+      if market_data
+        Rails.logger.info("SimpleTrade ##{id}: Kalshi platform — enqueuing KalshiMappingJob")
+        KalshiMappingJob.perform_later(id, market_data.to_json)
+      else
+        update!(status: :failed, error: "Cannot map Kalshi trade: no market data available")
+        Rails.logger.error("SimpleTrade ##{id}: Kalshi platform — no market data for mapping")
+      end
       return
     end
 

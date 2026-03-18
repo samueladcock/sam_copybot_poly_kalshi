@@ -92,11 +92,6 @@ class ApiRequestLog < ApplicationRecord
         admin_user: admin_user
       )
       created_count += 1
-
-      # Enqueue Kalshi mapping + execution for Kalshi-targeted watchers
-      if simple_trade&.persisted? && watcher.platform_kalshi?
-        KalshiMappingJob.perform_later(simple_trade.id, market_data.to_json)
-      end
     end
 
     # No CopybotWatcher handles this trade — delete the log
