@@ -81,6 +81,15 @@ ActiveAdmin.register SimpleTrade do
         else ''
       end
     end
+    column :platform do |trade|
+      if trade.copybot_watcher&.execution_platform
+        label = trade.copybot_watcher.execution_platform
+        css = trade.copybot_watcher.platform_kalshi? ? 'warning' : 'ok'
+        status_tag label, class: css
+      else
+        '-'
+      end
+    end
     column :order_type do |trade|
       if trade.order_type.present?
         trade.order_type == 'market' ? status_tag('MARKET', class: 'warning') : status_tag('LIMIT', class: 'ok')
@@ -113,7 +122,10 @@ ActiveAdmin.register SimpleTrade do
     end
     column 'Filled $', :filled_value do |trade|
       if trade.filled_size && trade.filled_size > 0
-        if trade.order_type == 'market'
+        if trade.copybot_watcher&.platform_kalshi? && trade.amount_usdc && trade.amount_usdc > 0
+          # Kalshi: use actual fill cost from API response (taker/maker_fill_cost_dollars)
+          number_to_currency(trade.amount_usdc)
+        elsif trade.order_type == 'market'
           number_to_currency(trade.size * trade.price)
         elsif trade.price
           number_to_currency(trade.filled_size * trade.price)
@@ -215,7 +227,9 @@ ActiveAdmin.register SimpleTrade do
       end
       row 'Filled Value' do |trade|
         if trade.filled_size && trade.filled_size > 0
-          if trade.order_type == 'market'
+          if trade.copybot_watcher&.platform_kalshi? && trade.amount_usdc && trade.amount_usdc > 0
+            number_to_currency(trade.amount_usdc)
+          elsif trade.order_type == 'market'
             number_to_currency(trade.size * trade.price)
           elsif trade.price
             number_to_currency(trade.filled_size * trade.price)
@@ -230,6 +244,10 @@ ActiveAdmin.register SimpleTrade do
         trade.expiration_epoch ? Time.at(trade.expiration_epoch).utc : nil
       end
       row :game_start_time
+      row "Execution Platform" do |trade|
+        platform = trade.copybot_watcher&.execution_platform || "polymarket"
+        status_tag platform, class: platform == "kalshi" ? "warning" : "ok"
+      end
       row :copybot_watcher
       row :admin_user
       row 'Funder Address' do |trade|
@@ -281,7 +299,7 @@ ActiveAdmin.register SimpleTrade do
       end
     end
 
-    panel 'Order Payload (Submitted to Polymarket)' do
+    panel "Order Payload (Submitted to #{resource.copybot_watcher&.platform_kalshi? ? 'Kalshi' : 'Polymarket'})" do
       if resource.order_payload
         pre JSON.pretty_generate(resource.order_payload)
       else
@@ -470,7 +488,9 @@ ActiveAdmin.register SimpleTrade do
     end
     column :filled_value do |trade|
       if trade.filled_size && trade.filled_size > 0
-        if trade.order_type == 'market'
+        if trade.copybot_watcher&.platform_kalshi? && trade.amount_usdc && trade.amount_usdc > 0
+          trade.amount_usdc.round(6)
+        elsif trade.order_type == 'market'
           (trade.size * trade.price).round(6)
         elsif trade.price
           (trade.filled_size * trade.price).round(6)

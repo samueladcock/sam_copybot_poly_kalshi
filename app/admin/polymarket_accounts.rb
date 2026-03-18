@@ -1,5 +1,5 @@
 ActiveAdmin.register PolymarketAccount do
-  menu label: -> { inline_svg_tag('heroicons/wallet-outline.svg', class: 'w-4 h-4 mr-1') + 'Trading Accounts' }
+  menu label: -> { inline_svg_tag('heroicons/wallet-outline.svg', class: 'w-4 h-4 mr-1') + 'Polymarket Accounts' }
 
   permit_params :name, :username, :funder_address
 

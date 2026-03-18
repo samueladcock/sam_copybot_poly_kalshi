@@ -1,7 +1,8 @@
 class CopybotWatcher < ApplicationRecord
   # Virtual attribute used only by the admin form to pick an existing Wallet
   attr_accessor :selected_wallet_id
-  belongs_to :polymarket_account
+  belongs_to :polymarket_account, optional: true
+  belongs_to :kalshi_account, optional: true
 
   enum trade_type_filter: {
     both: 'both',
@@ -19,6 +20,11 @@ class CopybotWatcher < ApplicationRecord
     market: 'market'
   }, _prefix: :order_execution
 
+  enum execution_platform: {
+    polymarket: 'polymarket',
+    kalshi: 'kalshi'
+  }, _prefix: :platform
+
   before_validation :normalize_addresses
 
   # validates :polymarket_account_id, presence: true, uniqueness: true
@@ -26,14 +32,40 @@ class CopybotWatcher < ApplicationRecord
   validates :copy_size_mode, presence: true
   validates :copy_size_value, presence: true, numericality: true
 
+  validate :validate_platform_account
   validate :validate_copy_size_bounds
   validate :validate_non_negative_integers
   validate :validate_max_days_until_event_start
   validate :validate_market_order_retry
 
+  # Clear the non-matching account when switching platforms
+  before_validation :clear_mismatched_account
+
   scope :enabled, -> { where(enabled: true) }
 
+  # Return the trading account for the current execution platform
+  def trading_account
+    platform_kalshi? ? kalshi_account : polymarket_account
+  end
+
   private
+
+  def validate_platform_account
+    if platform_polymarket? && polymarket_account_id.blank?
+      errors.add(:polymarket_account, "is required when execution platform is Polymarket")
+    end
+    if platform_kalshi? && kalshi_account_id.blank?
+      errors.add(:kalshi_account, "is required when execution platform is Kalshi")
+    end
+  end
+
+  def clear_mismatched_account
+    if platform_polymarket?
+      self.kalshi_account_id = nil
+    elsif platform_kalshi?
+      self.polymarket_account_id = nil
+    end
+  end
 
   def normalize_addresses
     self.source_wallet_address = source_wallet_address.to_s.downcase

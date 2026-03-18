@@ -2,8 +2,10 @@ ActiveAdmin.register CopybotWatcher do
   menu label: -> { inline_svg_tag('heroicons/eye-outline.svg',class:"w-4 h-4 mr-1") + 'Copybot Watchers' }
 
   permit_params :polymarket_account_id,
+                :kalshi_account_id,
                 :source_wallet_address,
                 :selected_wallet_id,
+                :execution_platform,
                 :order_execution_type,
                 :trade_type_filter,
                 :copy_size_mode,
@@ -28,8 +30,18 @@ ActiveAdmin.register CopybotWatcher do
   index do
     selectable_column
     id_column
-    column :polymarket_account
+    column "Trading Account" do |watcher|
+      if watcher.platform_kalshi?
+        watcher.kalshi_account&.name || "—"
+      else
+        acct = watcher.polymarket_account
+        acct ? (acct.name.presence || acct.username.presence || "Account ##{acct.id}") : "—"
+      end
+    end
     column :source_wallet_address
+    column :execution_platform do |watcher|
+      status_tag watcher.execution_platform, class: watcher.platform_kalshi? ? 'warning' : 'ok'
+    end
     column :order_execution_type
     column :trade_type_filter
     column :copy_size_mode
@@ -52,16 +64,26 @@ ActiveAdmin.register CopybotWatcher do
   end
 
   filter :polymarket_account
+  filter :kalshi_account
   filter :source_wallet_address
   filter :trade_type_filter, as: :select, collection: CopybotWatcher.trade_type_filters.keys
   filter :copy_size_mode, as: :select, collection: CopybotWatcher.copy_size_modes.keys
+  filter :execution_platform, as: :select, collection: CopybotWatcher.execution_platforms.keys
   filter :enabled
   filter :created_at
 
   form do |f|
     f.semantic_errors
     f.inputs "Watcher Settings" do
-      f.input :polymarket_account, label: "Trader account (funder)", collection: (current_admin_user.superadmin? ? PolymarketAccount.all : PolymarketAccount.where(admin_user: current_admin_user))
+      # Platform + trading account selector (Mini.js toggling between Polymarket/Kalshi)
+      f.template.render partial: 'admin/copybot_watchers/platform_account_fields',
+        locals: {
+          platform: f.object.execution_platform || 'polymarket',
+          polymarket_accounts: (current_admin_user.superadmin? ? PolymarketAccount.all : PolymarketAccount.where(admin_user: current_admin_user)),
+          kalshi_accounts: (current_admin_user.superadmin? ? KalshiAccount.all : KalshiAccount.where(admin_user: current_admin_user)),
+          selected_poly_id: f.object.polymarket_account_id,
+          selected_kalshi_id: f.object.kalshi_account_id
+        }
       f.input :selected_wallet_id, as: :select,
         collection: (
           (current_admin_user.superadmin? ? Wallet.all : Wallet.where(admin_user: current_admin_user))
@@ -73,7 +95,6 @@ ActiveAdmin.register CopybotWatcher do
         ),
         include_blank: true,
         label: 'Pick existing wallet'
-      # f.input :source_wallet_address, hint: "paste a wallet address (0x...) to watch."
       # Order execution type + retry fields rendered via partial for Mini.js toggling
       f.template.render partial: 'admin/copybot_watchers/market_retry_fields',
         locals: { watcher: f.object, is_market: f.object.order_execution_market? ? 'true' : 'false' }
@@ -98,8 +119,19 @@ ActiveAdmin.register CopybotWatcher do
   show do
     attributes_table do
       row :id
-      row :polymarket_account
+      row "Trading Account" do |watcher|
+        if watcher.platform_kalshi?
+          acct = watcher.kalshi_account
+          acct ? link_to(acct.name.presence || "Account ##{acct.id}", admin_kalshi_account_path(acct)) : "—"
+        else
+          acct = watcher.polymarket_account
+          acct ? link_to(acct.name.presence || acct.username.presence || "Account ##{acct.id}", admin_polymarket_account_path(acct)) : "—"
+        end
+      end
       row :source_wallet_address
+      row :execution_platform do |watcher|
+        status_tag watcher.execution_platform, class: watcher.platform_kalshi? ? 'warning' : 'ok'
+      end
       row :order_execution_type
       row :trade_type_filter
       row :copy_size_mode
@@ -184,7 +216,11 @@ ActiveAdmin.register CopybotWatcher do
       if current_admin_user.superadmin?
         super
       else
-        super.joins(:polymarket_account).where(polymarket_accounts: { admin_user_id: current_admin_user.id })
+        # Include watchers owned through either polymarket or kalshi accounts
+        super.left_joins(:polymarket_account, :kalshi_account).where(
+          "polymarket_accounts.admin_user_id = :uid OR kalshi_accounts.admin_user_id = :uid",
+          uid: current_admin_user.id
+        ).distinct
       end
     end
 

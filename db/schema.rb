@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.1].define(version: 2026_03_10_120000) do
+ActiveRecord::Schema[7.1].define(version: 2026_03_12_120001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "plpgsql"
 
@@ -96,7 +96,7 @@ ActiveRecord::Schema[7.1].define(version: 2026_03_10_120000) do
   end
 
   create_table "copybot_watchers", force: :cascade do |t|
-    t.bigint "polymarket_account_id", null: false
+    t.bigint "polymarket_account_id"
     t.string "source_wallet_address", null: false
     t.string "trade_type_filter", default: "both", null: false
     t.string "copy_size_mode", default: "percent", null: false
@@ -119,8 +119,12 @@ ActiveRecord::Schema[7.1].define(version: 2026_03_10_120000) do
     t.boolean "skip_if_event_start_time_unknown", default: false, null: false
     t.boolean "use_game_start_as_expiry", default: false, null: false
     t.string "order_execution_type", default: "limit", null: false
+    t.string "execution_platform", default: "polymarket", null: false
     t.integer "market_order_retry_interval_seconds"
     t.integer "market_order_max_retry_attempts"
+    t.bigint "kalshi_account_id"
+    t.index ["execution_platform"], name: "index_copybot_watchers_on_execution_platform"
+    t.index ["kalshi_account_id"], name: "index_copybot_watchers_on_kalshi_account_id"
     t.index ["polymarket_account_id"], name: "index_copybot_watchers_on_polymarket_account_id"
     t.index ["source_wallet_address"], name: "index_copybot_watchers_on_source_wallet_address"
   end
@@ -161,6 +165,48 @@ ActiveRecord::Schema[7.1].define(version: 2026_03_10_120000) do
     t.index ["result_type"], name: "index_enrichment_logs_on_result_type"
     t.index ["started_at"], name: "index_enrichment_logs_on_started_at"
     t.index ["status"], name: "index_enrichment_logs_on_status"
+  end
+
+  create_table "kalshi_accounts", force: :cascade do |t|
+    t.bigint "admin_user_id", null: false
+    t.string "name"
+    t.string "api_key", null: false
+    t.text "encrypted_private_key", null: false
+    t.integer "status", default: 0, null: false
+    t.datetime "last_connected_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.string "environment", default: "production", null: false
+    t.index ["admin_user_id"], name: "index_kalshi_accounts_on_admin_user_id"
+    t.index ["status"], name: "index_kalshi_accounts_on_status"
+  end
+
+  create_table "market_mapping_attempts", force: :cascade do |t|
+    t.string "poly_condition_id"
+    t.string "poly_market_title"
+    t.string "poly_category"
+    t.string "poly_event_slug"
+    t.string "poly_clob_token_id"
+    t.string "kalshi_ticker"
+    t.string "kalshi_event_ticker"
+    t.string "kalshi_title"
+    t.string "match_method"
+    t.float "confidence"
+    t.integer "candidate_count"
+    t.boolean "matched", default: false, null: false
+    t.text "error"
+    t.decimal "duration_seconds", precision: 10, scale: 3
+    t.bigint "admin_user_id"
+    t.bigint "simple_trade_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.jsonb "market_data"
+    t.index ["admin_user_id"], name: "index_market_mapping_attempts_on_admin_user_id"
+    t.index ["kalshi_ticker"], name: "index_market_mapping_attempts_on_kalshi_ticker"
+    t.index ["match_method"], name: "index_market_mapping_attempts_on_match_method"
+    t.index ["matched"], name: "index_market_mapping_attempts_on_matched"
+    t.index ["poly_condition_id"], name: "index_market_mapping_attempts_on_poly_condition_id"
+    t.index ["simple_trade_id"], name: "index_market_mapping_attempts_on_simple_trade_id"
   end
 
   create_table "message_templates", force: :cascade do |t|
@@ -371,10 +417,14 @@ ActiveRecord::Schema[7.1].define(version: 2026_03_10_120000) do
   add_foreign_key "active_storage_attachments", "active_storage_blobs", column: "blob_id"
   add_foreign_key "active_storage_variant_records", "active_storage_blobs", column: "blob_id"
   add_foreign_key "api_request_logs", "admin_users"
+  add_foreign_key "copybot_watchers", "kalshi_accounts"
   add_foreign_key "copybot_watchers", "polymarket_accounts"
   add_foreign_key "enrichment_logs", "admin_users"
   add_foreign_key "enrichment_logs", "api_request_logs", on_delete: :nullify
   add_foreign_key "enrichment_logs", "polymarket_trades"
+  add_foreign_key "kalshi_accounts", "admin_users"
+  add_foreign_key "market_mapping_attempts", "admin_users"
+  add_foreign_key "market_mapping_attempts", "simple_trades", on_delete: :nullify
   add_foreign_key "password_reset_tokens", "admin_users"
   add_foreign_key "polymarket_accounts", "admin_users"
   add_foreign_key "polymarket_orders", "admin_users"

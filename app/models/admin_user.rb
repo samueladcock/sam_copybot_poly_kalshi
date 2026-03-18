@@ -6,6 +6,7 @@ class AdminUser < ApplicationRecord
 
   has_one_attached :avatar
   has_many :polymarket_accounts, dependent: :destroy
+  has_many :kalshi_accounts, dependent: :destroy
   has_many :password_reset_tokens, dependent: :destroy
 
   enum role: { basic: 0, superadmin: 1 }
