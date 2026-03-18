@@ -189,6 +189,27 @@ ActiveAdmin.register PolymarketAccount do
   end
 
   show do
+    # Low POL warning banner when auto redeem is enabled
+    if resource.auto_redeem?
+      begin
+        pol = resource.pol_balance
+        if pol < 1.0
+          signer_addr = resource.signer_address
+          div class: 'flash flash_warning', style: 'background: #fff3cd; border: 1px solid #ffc107; color: #856404; padding: 16px; border-radius: 4px; margin-bottom: 20px; font-size: 14px;' do
+            strong "Low POL Balance: "
+            text_node "Your signer account "
+            code signer_addr
+            text_node " has only #{pol.round(6)} POL. Auto redeem requires POL for gas fees. Please reload POL tokens to your signer address to continue auto redeeming positions."
+          end
+        end
+      rescue => e
+        div class: 'flash flash_warning', style: 'background: #f8d7da; border: 1px solid #f5c6cb; color: #721c24; padding: 16px; border-radius: 4px; margin-bottom: 20px; font-size: 14px;' do
+          strong "Warning: "
+          text_node "Unable to check POL balance: #{e.message.truncate(200)}"
+        end
+      end
+    end
+
     attributes_table do
       row :id
       row :admin_user
