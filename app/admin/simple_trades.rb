@@ -46,6 +46,7 @@ ActiveAdmin.register SimpleTrade do
   filter :status, as: :select, collection: SimpleTrade.statuses
   filter :side, as: :select, collection: ['BUY', 'SELL']
   filter :order_type, as: :select, collection: SimpleTrade.order_types
+  filter :execution_platform, as: :select, collection: ['polymarket', 'kalshi']
   filter :copybot_watcher,
          as: :select,
          collection: -> {
@@ -82,10 +83,9 @@ ActiveAdmin.register SimpleTrade do
       end
     end
     column :platform do |trade|
-      if trade.copybot_watcher&.execution_platform
-        label = trade.copybot_watcher.execution_platform
-        css = trade.copybot_watcher.platform_kalshi? ? 'warning' : 'ok'
-        status_tag label, class: css
+      if trade.execution_platform.present?
+        css = trade.execution_platform == 'kalshi' ? 'warning' : 'ok'
+        status_tag trade.execution_platform, class: css
       else
         '-'
       end
@@ -121,17 +121,8 @@ ActiveAdmin.register SimpleTrade do
       end
     end
     column 'Filled $', :filled_value do |trade|
-      if trade.filled_size && trade.filled_size > 0
-        if trade.copybot_watcher&.platform_kalshi? && trade.amount_usdc && trade.amount_usdc > 0
-          # Kalshi: use actual fill cost from API response (taker/maker_fill_cost_dollars)
-          number_to_currency(trade.amount_usdc)
-        elsif trade.order_type == 'market'
-          number_to_currency(trade.size * trade.price)
-        elsif trade.price
-          number_to_currency(trade.filled_size * trade.price)
-        else
-          '-'
-        end
+      if trade.filled_usdc && trade.filled_usdc > 0
+        number_to_currency(trade.filled_usdc)
       else
         '-'
       end
@@ -226,16 +217,8 @@ ActiveAdmin.register SimpleTrade do
         end
       end
       row 'Filled Value' do |trade|
-        if trade.filled_size && trade.filled_size > 0
-          if trade.copybot_watcher&.platform_kalshi? && trade.amount_usdc && trade.amount_usdc > 0
-            number_to_currency(trade.amount_usdc)
-          elsif trade.order_type == 'market'
-            number_to_currency(trade.size * trade.price)
-          elsif trade.price
-            number_to_currency(trade.filled_size * trade.price)
-          else
-            '-'
-          end
+        if trade.filled_usdc && trade.filled_usdc > 0
+          number_to_currency(trade.filled_usdc)
         else
           '-'
         end
@@ -245,7 +228,7 @@ ActiveAdmin.register SimpleTrade do
       end
       row :game_start_time
       row "Execution Platform" do |trade|
-        platform = trade.copybot_watcher&.execution_platform || "polymarket"
+        platform = trade.execution_platform || "polymarket"
         status_tag platform, class: platform == "kalshi" ? "warning" : "ok"
       end
       row :copybot_watcher
@@ -487,15 +470,7 @@ ActiveAdmin.register SimpleTrade do
       trade.size && trade.price ? (trade.size * trade.price).round(6) : nil
     end
     column :filled_value do |trade|
-      if trade.filled_size && trade.filled_size > 0
-        if trade.copybot_watcher&.platform_kalshi? && trade.amount_usdc && trade.amount_usdc > 0
-          trade.amount_usdc.round(6)
-        elsif trade.order_type == 'market'
-          (trade.size * trade.price).round(6)
-        elsif trade.price
-          (trade.filled_size * trade.price).round(6)
-        end
-      end
+      trade.filled_usdc&.round(6)
     end
     column :transaction_hash
     column :event_slug

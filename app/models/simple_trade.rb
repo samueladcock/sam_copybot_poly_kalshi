@@ -35,8 +35,11 @@ class SimpleTrade < ApplicationRecord
   after_update_commit :enqueue_retry_if_needed
 
   # Check if order is in terminal state (no more polling needed)
+  # For market (FAK) orders, partially_filled is also terminal — the unfilled
+  # remainder is killed immediately, so no further fills are possible.
   def terminal?
-    filled? || expired? || failed? || skipped?
+    filled? || expired? || failed? || skipped? ||
+      (partially_filled? && market_order_execution?)
   end
 
   # The root trade in a retry chain (the original trade)
@@ -61,14 +64,17 @@ class SimpleTrade < ApplicationRecord
     return false unless copybot_watcher
 
     # Platform-specific retry eligibility:
-    # - Polymarket: failed with FAK no-match error
-    # - Kalshi: expired with IOC canceled (no fill)
-    if copybot_watcher.platform_kalshi?
-      return false unless expired?
-      return false unless error.to_s.downcase.include?(KALSHI_IOC_NO_FILL_ERROR)
-    else
-      return false unless failed?
-      return false unless error.to_s.downcase.include?(FAK_NO_MATCH_ERROR)
+    # - Partially filled market orders on any platform (retry the unfilled remainder)
+    # - Polymarket: failed with FAK no-match error (no fill at all)
+    # - Kalshi: expired with IOC canceled (no fill at all)
+    unless partially_filled?
+      if copybot_watcher.platform_kalshi?
+        return false unless expired?
+        return false unless error.to_s.downcase.include?(KALSHI_IOC_NO_FILL_ERROR)
+      else
+        return false unless failed?
+        return false unless error.to_s.downcase.include?(FAK_NO_MATCH_ERROR)
+      end
     end
 
     watcher = copybot_watcher
@@ -134,12 +140,14 @@ class SimpleTrade < ApplicationRecord
       Rails.logger.info("✓ Synced order_id for SimpleTrade ##{id}: #{order_id_value} (status: #{synced_status}, filled: #{size_matched}/#{original_size_val})")
 
       # Update with order_id and status
+      synced_filled_usdc = size_matched > 0 && price ? (size_matched * price.to_f).round(6) : nil
       update!(
         order_id: order_id_value,
         status: synced_status,
         last_response: matched_order,
         last_checked_at: Time.current,
         filled_size: size_matched,
+        filled_usdc: synced_filled_usdc,
         avg_fill_price: (matched_order['price'] || 0).to_f
       )
 
@@ -329,16 +337,32 @@ class SimpleTrade < ApplicationRecord
       # Extract order_id from response
       order_id_value = response['orderID'] || response['orderId']
 
-      # Determine initial status from response
-      # Some orders may be immediately filled (matched), most will be open
+      # Determine initial status and fill data from response
       raw_status = (response['status'] || '').to_s.downcase
+      initial_filled = (response['filledSize'] || response['filled'] || response['size_matched'] || 0).to_f
+      initial_filled_usdc = nil
+
+      # POST /order responses use makingAmount/takingAmount instead of filledSize:
+      #   takingAmount = shares filled, makingAmount = USDC value
+      if initial_filled == 0 && response['transactionsHashes'].present?
+        initial_filled = response['takingAmount'].to_f
+        initial_filled_usdc = response['makingAmount'].to_f
+      end
+
       initial_status = case raw_status
-        when 'live', 'open' then :open
         when 'filled', 'matched' then :filled
+        when 'live', 'open'
+          initial_filled > 0 ? :partially_filled : :open
         else :open
       end
 
-      # Update SimpleTrade with success + order tracking data
+      # Calculate filled_usdc from fill price if not already derived from response amounts
+      if initial_filled > 0 && initial_filled_usdc.nil?
+        initial_avg_price = (response['avgFillPrice'] || 0).to_f
+        fill_price = initial_avg_price > 0 ? initial_avg_price : price.to_f
+        initial_filled_usdc = (initial_filled * fill_price).round(6)
+      end
+
       update!(
         status: initial_status,
         order_id: order_id_value,
@@ -346,7 +370,8 @@ class SimpleTrade < ApplicationRecord
         last_response: response,
         order_payload: client.last_order_payload,
         last_checked_at: Time.current,
-        filled_size: (response['filledSize'] || response['filled'] || 0).to_f,
+        filled_size: initial_filled,
+        filled_usdc: initial_filled_usdc,
         avg_fill_price: (response['avgFillPrice'] || 0).to_f,
         error: nil
       )
@@ -796,7 +821,7 @@ class SimpleTrade < ApplicationRecord
   end
 
   # Compute size from watcher settings (same logic as CopybotWatcherProcessor)
-  MINIMUM_SHARES = 2.0
+  MINIMUM_SHARES = 5.0
 
   def self.compute_size(watcher, source_shares, price, side)
     computed = case watcher.copy_size_mode
@@ -852,7 +877,8 @@ class SimpleTrade < ApplicationRecord
       user_address: trade_data[:user],
       proxy_wallet: trade_data[:proxy_wallet],
       copybot_watcher: copybot_watcher,
-      admin_user: admin_user
+      admin_user: admin_user,
+      execution_platform: copybot_watcher&.execution_platform || 'polymarket'
     }
   end
 

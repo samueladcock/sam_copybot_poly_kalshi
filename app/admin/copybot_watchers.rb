@@ -60,6 +60,7 @@ ActiveAdmin.register CopybotWatcher do
     # toggle_bool_column :enabled
     column :created_at
     column :updated_at
+    column :enabled
     actions
   end
 

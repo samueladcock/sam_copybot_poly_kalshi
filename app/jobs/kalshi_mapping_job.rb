@@ -87,14 +87,17 @@ class KalshiMappingJob < ApplicationJob
     client = kalshi_account.client
 
     # Translate Polymarket trade to Kalshi order:
-    # - The mapper already matched the correct contract (yes_sub_title = traded outcome)
-    # - So we always buy/sell the YES side of the matched contract
+    # - BUY on Polymarket = BUY YES on Kalshi (bullish on this outcome)
+    # - SELL on Polymarket = BUY NO on Kalshi (bearish — equivalent to selling YES without holding)
+    #   Kalshi "sell" requires holding contracts, so we buy the opposite side instead.
+    # Translate Polymarket trade to Kalshi order:
+    # - BUY on Polymarket = BUY YES on Kalshi
+    # - SELL on Polymarket = SELL YES on Kalshi (selling previously bought contracts)
     action = simple_trade.side.to_s.downcase == "buy" ? "buy" : "sell"
     side = "yes"
 
     # Price: Polymarket 0-1 → Kalshi cents (integer 1-99)
-    yes_price = (simple_trade.price.to_f * 100).round
-    yes_price = yes_price.clamp(1, 99)
+    yes_price = (simple_trade.price.to_f * 100).round.clamp(1, 99)
 
     # Count: number of contracts (integer, minimum 1)
     count = simple_trade.size.to_i
@@ -127,7 +130,7 @@ class KalshiMappingJob < ApplicationJob
     }.compact
 
     expiry_info = expiration_ts ? " exp=#{Time.at(expiration_ts)}" : ""
-    Rails.logger.info("KalshiMappingJob: Placing #{action} #{count} contracts on #{kalshi_ticker} at #{yes_price}¢ (#{time_in_force}#{expiry_info})")
+    Rails.logger.info("KalshiMappingJob: Placing #{action} #{side} #{count} contracts on #{kalshi_ticker} at #{yes_price}¢ (#{time_in_force}#{expiry_info})")
 
     response = client.place_order(
       ticker: kalshi_ticker,
@@ -193,7 +196,7 @@ class KalshiMappingJob < ApplicationJob
         error: error_msg
       }
       update_attrs[:avg_fill_price] = avg_price if avg_price
-      update_attrs[:amount_usdc] = fill_cost > 0 ? fill_cost.round(6) : nil
+      update_attrs[:filled_usdc] = fill_cost.round(6) if fill_cost > 0
 
       simple_trade.update!(update_attrs)
       Rails.logger.info("KalshiMappingJob: Order #{initial_status} for SimpleTrade ##{simple_trade.id} — Order ID: #{order_id} (filled: #{filled}/#{initial})")
