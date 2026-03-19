@@ -36,14 +36,17 @@ class SimpleTradeOrderPollJob < ApplicationJob
         end
 
         # Check if order has transaction hashes (indicating fill)
+        # POST /order response: takingAmount = shares filled, makingAmount = USDC value
         if trade.last_response.is_a?(Hash) && trade.last_response['transactionsHashes'].present?
           Rails.logger.info("SimpleTrade ##{trade.id} order appears filled (has transaction hashes)")
-          taking_amount = trade.last_response['takingAmount']&.to_f
-          filled = taking_amount || trade.filled_size || 0
+          filled = trade.last_response['takingAmount'].to_f
+          filled_usdc = trade.last_response['makingAmount'].to_f
+          filled = trade.filled_size.to_f if filled == 0
+          filled_usdc = calculate_filled_value(filled, trade.price) if filled_usdc == 0
           trade.update!(
             status: :filled,
             filled_size: filled,
-            amount_usdc: calculate_filled_value(filled, trade.price),
+            filled_usdc: filled_usdc&.round(6),
             last_checked_at: Time.current,
             error: nil
           )
@@ -95,28 +98,29 @@ class SimpleTradeOrderPollJob < ApplicationJob
             error_msg += " (partial fill: #{filled}/#{original})" if filled > 0 && filled < original
 
             Rails.logger.info("SimpleTrade ##{trade.id} #{error_msg} - status: #{status}")
-            update_attrs = {
+            trade.update!(
               status: status,
               filled_size: filled,
+              filled_usdc: calculate_filled_value(filled, trade.price),
               last_checked_at: Time.current,
               error: error_msg
-            }
-            # Update amount_usdc to actual filled value if there are fills
-            filled_value = calculate_filled_value(filled, trade.price)
-            update_attrs[:amount_usdc] = filled_value if filled_value
-            trade.update!(update_attrs)
+            )
             return
           end
 
-          # Check if we have evidence of fill
+          # Check if we have evidence of fill (success response with amounts)
+          # POST /order response: takingAmount = shares filled, makingAmount = USDC value
           if trade.last_response.is_a?(Hash) && trade.last_response['success'] &&
              (trade.last_response['makingAmount'].present? || trade.last_response['takingAmount'].present?)
             Rails.logger.info("SimpleTrade ##{trade.id} order likely filled (success with amounts)")
-            filled = trade.last_response['takingAmount']&.to_f || trade.filled_size || 0
+            filled = trade.last_response['takingAmount'].to_f
+            filled_usdc = trade.last_response['makingAmount'].to_f
+            filled = trade.filled_size.to_f if filled == 0
+            filled_usdc = calculate_filled_value(filled, trade.price) if filled_usdc == 0
             trade.update!(
               status: :filled,
               filled_size: filled,
-              amount_usdc: calculate_filled_value(filled, trade.price),
+              filled_usdc: filled_usdc&.round(6),
               last_checked_at: Time.current,
               error: nil
             )
@@ -137,7 +141,7 @@ class SimpleTradeOrderPollJob < ApplicationJob
               trade.update!(
                 status: status,
                 filled_size: total_filled,
-                amount_usdc: calculate_filled_value(total_filled, trade.price),
+                filled_usdc: calculate_filled_value(total_filled, trade.price),
                 last_checked_at: Time.current,
                 error: nil
               )
@@ -221,9 +225,8 @@ class SimpleTradeOrderPollJob < ApplicationJob
       last_checked_at: Time.current,
       error: error_field
     }
-    # Update amount_usdc to actual filled value if there are fills
     filled_value = calculate_filled_value(filled, trade.price)
-    update_attrs[:amount_usdc] = filled_value if filled_value
+    update_attrs[:filled_usdc] = filled_value if filled_value
     trade.update!(update_attrs)
 
     # Re-enqueue while order is still active
@@ -310,7 +313,7 @@ class SimpleTradeOrderPollJob < ApplicationJob
       error: error_field
     }
     update_attrs[:avg_fill_price] = avg_price if avg_price
-    update_attrs[:amount_usdc] = fill_cost > 0 ? fill_cost.round(6) : nil
+    update_attrs[:filled_usdc] = fill_cost.round(6) if fill_cost > 0
     trade.update!(update_attrs)
 
     # Re-enqueue while order is still active (resting on the book)
@@ -348,6 +351,12 @@ class SimpleTradeOrderPollJob < ApplicationJob
     end
   end
 
+  # Calculate filled dollar value: filled_size * price
+  def calculate_filled_value(filled_size, price)
+    return nil unless filled_size && filled_size > 0 && price && price > 0
+    (filled_size.to_f * price.to_f).round(6)
+  end
+
   # Check if order expired based on our expiration_epoch
   def expired_by_epoch?(trade)
     trade.expiration_epoch &&
@@ -355,9 +364,4 @@ class SimpleTradeOrderPollJob < ApplicationJob
       Time.current >= Time.at(trade.expiration_epoch)
   end
 
-  # Calculate filled value: filled_size * price
-  def calculate_filled_value(filled_size, price)
-    return nil unless filled_size && filled_size > 0 && price && price > 0
-    (filled_size.to_f * price.to_f).round(6)
-  end
 end

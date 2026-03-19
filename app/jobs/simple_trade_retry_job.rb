@@ -137,7 +137,7 @@ class SimpleTradeRetryJob < ApplicationJob
       retry_attempt: retry_trade.retry_attempt
     }
 
-    Rails.logger.info("SimpleTradeRetryJob: Kalshi retry #{action} #{count} on #{kalshi_ticker} at #{yes_price}¢ (attempt #{retry_trade.retry_attempt})")
+    Rails.logger.info("SimpleTradeRetryJob: Kalshi retry #{action} #{side} #{count} on #{kalshi_ticker} at #{yes_price}¢ (attempt #{retry_trade.retry_attempt})")
 
     response = client.place_order(
       ticker: kalshi_ticker,
@@ -197,7 +197,7 @@ class SimpleTradeRetryJob < ApplicationJob
       error: error_msg
     }
     update_attrs[:avg_fill_price] = avg_price if avg_price
-    update_attrs[:amount_usdc] = fill_cost > 0 ? fill_cost.round(6) : nil
+    update_attrs[:filled_usdc] = fill_cost.round(6) if fill_cost > 0
 
     retry_trade.update!(update_attrs)
     Rails.logger.info("SimpleTradeRetryJob: Kalshi retry #{status} for SimpleTrade ##{retry_trade.id} (filled: #{filled}/#{initial})")
