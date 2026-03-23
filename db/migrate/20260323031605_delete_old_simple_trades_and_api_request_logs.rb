@@ -1,6 +1,6 @@
 class DeleteOldSimpleTradesAndApiRequestLogs < ActiveRecord::Migration[7.1]
   def up
-    cutoff = 3.months.ago
+    cutoff = 2.months.ago
 
     say "Deleting simple_trades and api_request_logs older than #{cutoff}..."
 
