@@ -494,11 +494,20 @@ ActiveAdmin.register SimpleTrade do
 
   controller do
     def scoped_collection
-      if current_admin_user.superadmin?
+      scope = if current_admin_user.superadmin?
         super
       else
         super.where(admin_user_id: current_admin_user.id)
       end
+
+      # In test mode, limit CSV exports to the last 50 records.
+      # Use a subquery for IDs because Kaminari's .page().per() overrides .limit().
+      if current_admin_user.test_mode? && request.format.csv?
+        ids = scope.order(created_at: :desc).limit(50).pluck(:id)
+        scope = scope.where(id: ids)
+      end
+
+      scope
     end
   end
 end

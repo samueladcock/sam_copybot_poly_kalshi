@@ -6,6 +6,24 @@ ActiveAdmin.register_page "Dashboard" do
     div class: "px-4 py-8 m-auto max-w-5xl space-y-6" do
 
       if current_admin_user.superadmin?
+      panel "Test Mode" do
+        status = current_admin_user.test_mode? ? "ON" : "OFF"
+        status_class = current_admin_user.test_mode? ? "text-orange-600 font-bold" : "text-green-600 font-bold"
+        div class: "flex items-center gap-4" do
+          span "Test Mode: "
+          span status, class: status_class
+          form action: admin_dashboard_toggle_test_mode_path, method: :post, style: "display:inline" do |f|
+            input type: :hidden, name: :authenticity_token, value: form_authenticity_token
+            input type: :submit,
+              value: current_admin_user.test_mode? ? "Disable Test Mode" : "Enable Test Mode",
+              class: "button"
+          end
+        end
+        if current_admin_user.test_mode?
+          para "CSV exports are limited to the last 50 records.", class: "text-sm text-gray-500 mt-2"
+        end
+      end
+
       panel "Trade Sync" do
         form action: admin_dashboard_sync_trades_path, method: :post do |f|
           input type: :hidden, name: :authenticity_token, value: form_authenticity_token
@@ -32,6 +50,17 @@ ActiveAdmin.register_page "Dashboard" do
         text_node "#{DEPLOY_INFO[:sha]} | #{DEPLOY_INFO[:date]}"
       end
     end
+  end
+
+  page_action :toggle_test_mode, method: :post do
+    unless current_admin_user.superadmin?
+      redirect_to admin_dashboard_path, alert: "Unauthorized"
+      return
+    end
+
+    current_admin_user.update!(test_mode: !current_admin_user.test_mode?)
+    status = current_admin_user.test_mode? ? "enabled" : "disabled"
+    redirect_to admin_dashboard_path, notice: "Test mode #{status}"
   end
 
   page_action :sync_trades, method: :post do
