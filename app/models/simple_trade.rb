@@ -878,7 +878,8 @@ class SimpleTrade < ApplicationRecord
       proxy_wallet: trade_data[:proxy_wallet],
       copybot_watcher: copybot_watcher,
       admin_user: admin_user,
-      execution_platform: copybot_watcher&.execution_platform || 'polymarket'
+      execution_platform: copybot_watcher&.execution_platform || 'polymarket',
+      avg_copy_price: trade_data[:price]&.to_f
     }
   end
 

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.1].define(version: 2026_03_19_080830) do
+ActiveRecord::Schema[7.1].define(version: 2026_03_23_034157) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "plpgsql"
 
@@ -363,6 +363,7 @@ ActiveRecord::Schema[7.1].define(version: 2026_03_19_080830) do
     t.bigint "parent_trade_id"
     t.decimal "filled_usdc", precision: 20, scale: 6
     t.string "execution_platform"
+    t.decimal "avg_copy_price", precision: 10, scale: 6
     t.index ["admin_user_id"], name: "index_simple_trades_on_admin_user_id"
     t.index ["api_request_log_id"], name: "index_simple_trades_on_api_request_log_id"
     t.index ["clob_token_id"], name: "index_simple_trades_on_clob_token_id"
