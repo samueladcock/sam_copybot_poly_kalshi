@@ -447,46 +447,47 @@ ActiveAdmin.register SimpleTrade do
     column :id
     column :status
     column :side
-    column :price
-    column :size
-    column :order_id
-    column :filled_size
-    column :remaining_size do |trade|
-      if trade.size && trade.filled_size
-        (trade.size - trade.filled_size).round(6)
+    column(:execution_platform) { |t| t.execution_platform }
+    column(:order_type) { |t| t.order_type }
+    column('Order Price') { |t| t.price }
+    column('Order Size') { |t| t.size }
+    column(:order_id)
+    column(:filled_size)
+    column('Remaining size') do |t|
+      if t.size && t.filled_size
+        (t.size - t.filled_size).round(6)
       else
-        trade.size
+        t.size
       end
     end
-    column :fill_percent do |trade|
-      if trade.size && trade.size > 0 && trade.filled_size
-        ((trade.filled_size / trade.size) * 100).round(2)
+    column('Fill percent') do |t|
+      if t.size && t.size > 0 && t.filled_size
+        ((t.filled_size / t.size) * 100).round(2)
       else
         0.0
       end
     end
-    column :intended_value do |trade|
-      # What the order tried to transact (size * price)
-      trade.size && trade.price ? (trade.size * trade.price).round(6) : nil
+    column('Filled value') { |t| t.filled_usdc&.round(6) }
+    column('Intended value') do |t|
+      t.size && t.price ? (t.size * t.price).round(6) : nil
     end
-    column :filled_value do |trade|
-      trade.filled_usdc&.round(6)
-    end
+    column('Av. Filled Price') { |t| t.avg_fill_price }
+    column('Av. Copy Price') { |t| t.avg_copy_price }
     column :transaction_hash
     column :event_slug
-    column :clob_token_id
+    column('Clob token') { |t| t.clob_token_id }
     column :user_address
     column :proxy_wallet
     column :neg_risk
     column :game_start_time
-    column :expiration_epoch do |trade|
-      trade.expiration_epoch ? Time.at(trade.expiration_epoch).utc : nil
+    column(:expiration_epoch) do |t|
+      t.expiration_epoch ? Time.at(t.expiration_epoch).utc : nil
     end
     column :placed_at
     column :error
     column :last_checked_at
-    column :copybot_watcher_id
-    column :admin_user_id
+    column('Copybot watcher') { |t| t.copybot_watcher_id }
+    column('Admin user') { |t| t.admin_user_id }
     column :created_at
     column :updated_at
   end
