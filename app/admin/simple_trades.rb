@@ -472,7 +472,7 @@ ActiveAdmin.register SimpleTrade do
       t.size && t.price ? (t.size * t.price).round(6) : nil
     end
     column('Av. Filled Price') { |t| t.avg_fill_price }
-    column('Av. Copy Price') { |t| t.avg_copy_price }
+    column('Av. Copy Price') { |t| t.avg_copy_price || t.price }
     column :transaction_hash
     column :event_slug
     column('Clob token') { |t| t.clob_token_id }
