@@ -472,7 +472,7 @@ ActiveAdmin.register SimpleTrade do
       t.size && t.price ? (t.size * t.price).round(6) : nil
     end
     column('Av. Filled Price') { |t| t.avg_fill_price }
-    column('Av. Copy Price') { |t| t.avg_copy_price }
+    column('Av. Copy Price') { |t| t.avg_copy_price || t.price }
     column :transaction_hash
     column :event_slug
     column('Clob token') { |t| t.clob_token_id }
@@ -494,20 +494,21 @@ ActiveAdmin.register SimpleTrade do
 
   controller do
     def scoped_collection
-      scope = if current_admin_user.superadmin?
+      if current_admin_user.superadmin?
         super
       else
         super.where(admin_user_id: current_admin_user.id)
       end
+    end
 
-      # In test mode, limit CSV exports to the last 50 records.
-      # Use a subquery for IDs because Kaminari's .page().per() overrides .limit().
+    # Apply test mode CSV limit AFTER all scopes and filters
+    def find_collection(options = {})
+      coll = super
       if current_admin_user.test_mode? && request.format.csv?
-        ids = scope.order(created_at: :desc).limit(50).pluck(:id)
-        scope = scope.where(id: ids)
+        ids = coll.reorder(created_at: :desc).limit(50).pluck(:id)
+        coll = coll.where(id: ids)
       end
-
-      scope
+      coll
     end
   end
 end
