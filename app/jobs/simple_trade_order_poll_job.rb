@@ -53,8 +53,8 @@ class SimpleTradeOrderPollJob < ApplicationJob
           return
         end
 
-        # Check open orders list
-        open_orders = client.get_orders(status: 'OPEN') || []
+        # Check open orders list (endpoint returns active orders by default)
+        open_orders = client.get_orders || []
         still_open = open_orders.any? { |o| o['id'] == trade.order_id }
 
         if !still_open && (trade.open? || trade.partially_filled?)
