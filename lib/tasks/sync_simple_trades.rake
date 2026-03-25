@@ -5,7 +5,7 @@ namespace :simple_trades do
     settle_hours = (ENV['SETTLE_AFTER_HOURS'] || 48).to_f
     settle_batch = (ENV['SETTLE_BATCH_SIZE'] || 500).to_i
 
-    Rails.logger.info("[TradeSync] Starting sync (lookback: #{lookback_hours}h, settle after: #{settle_hours}h, batch: #{settle_batch})...")
+    puts("[TradeSync] Starting sync (lookback: #{lookback_hours}h, settle after: #{settle_hours}h, batch: #{settle_batch})...")
 
     # 1. Recent stuck trades: open for 5min–48h — re-enqueue poll job to resume monitoring.
     #    Excludes trades older than settle_hours (section 2 handles those directly).
@@ -16,7 +16,7 @@ namespace :simple_trades do
       .where("simple_trades.created_at < ?", 5.minutes.ago)
       .where("simple_trades.created_at >= ?", settle_hours.hours.ago)
 
-    Rails.logger.info("[TradeSync] Re-polling #{stuck.count} stuck trade(s)")
+    puts("[TradeSync] Re-polling #{stuck.count} stuck trade(s)")
     stuck.find_each do |trade|
       SimpleTradeOrderPollJob.perform_later(trade.id)
     end
@@ -36,12 +36,12 @@ namespace :simple_trades do
       resp.is_a?(Hash) && resp['size_matched'].nil?
     end
 
-    Rails.logger.info("[TradeSync] Re-polling #{needs_update.count} filled trade(s) needing last_response update")
+    puts("[TradeSync] Re-polling #{needs_update.count} filled trade(s) needing last_response update")
     needs_update.each do |trade|
       SimpleTradeOrderPollJob.perform_later(trade.id)
     end
 
-    Rails.logger.info("[TradeSync] Enqueued #{stuck.count + needs_update.count} poll job(s)")
+    puts("[TradeSync] Enqueued #{stuck.count + needs_update.count} poll job(s)")
 
     # 3. Stale open trades (48h+ old) — check API and force-settle to terminal status.
     #    These are trades the poll job failed to resolve (e.g. due to API errors or crashes).
@@ -55,7 +55,7 @@ namespace :simple_trades do
       .limit(settle_batch)
 
     stale_total = SimpleTrade.where(status: :open).where("simple_trades.created_at < ?", settle_hours.hours.ago).count
-    Rails.logger.info("[TradeSync] Settling #{stale.count} of #{stale_total} stale trade(s) (open > #{settle_hours}h)")
+    puts("[TradeSync] Settling #{stale.count} of #{stale_total} stale trade(s) (open > #{settle_hours}h)")
     settled_count = 0
 
     stale.find_each do |trade|
@@ -68,7 +68,7 @@ namespace :simple_trades do
         reason = watcher ? "no order_id" : "no copybot_watcher"
         trade.update_columns(status: SimpleTrade.statuses[:expired], last_checked_at: Time.current, error: "Settled by sync: #{reason}")
         settled_count += 1
-        Rails.logger.info("[TradeSync] Settled ##{trade.id} → expired (#{reason})")
+        puts("[TradeSync] Settled ##{trade.id} → expired (#{reason})")
         next
       end
 
@@ -84,7 +84,7 @@ namespace :simple_trades do
         unless kalshi_account&.ready_to_trade?
           trade.update!(status: :expired, last_checked_at: Time.current, error: "Settled by sync: Kalshi account not ready")
           settled_count += 1
-          Rails.logger.info("[TradeSync] Settled ##{trade.id} → expired (Kalshi account not ready)")
+          puts("[TradeSync] Settled ##{trade.id} → expired (Kalshi account not ready)")
           next
         end
 
@@ -105,7 +105,7 @@ namespace :simple_trades do
           when "resting"
             # Still active on Kalshi — re-enqueue poll job, don't force-settle
             SimpleTradeOrderPollJob.perform_later(trade.id)
-            Rails.logger.info("[TradeSync] Trade ##{trade.id} still resting on Kalshi, re-enqueued poll")
+            puts("[TradeSync] Trade ##{trade.id} still resting on Kalshi, re-enqueued poll")
             next
           else
             :expired
@@ -125,7 +125,7 @@ namespace :simple_trades do
         unless account
           trade.update!(status: :expired, last_checked_at: Time.current, error: "Settled by sync: Polymarket account not found")
           settled_count += 1
-          Rails.logger.info("[TradeSync] Settled ##{trade.id} → expired (Polymarket account not found)")
+          puts("[TradeSync] Settled ##{trade.id} → expired (Polymarket account not found)")
           next
         end
 
@@ -161,7 +161,7 @@ namespace :simple_trades do
           when 'live', 'open'
             # Still active on Polymarket — re-enqueue poll job, don't force-settle
             SimpleTradeOrderPollJob.perform_later(trade.id)
-            Rails.logger.info("[TradeSync] Trade ##{trade.id} still live on Polymarket (API: #{raw}), re-enqueued poll")
+            puts("[TradeSync] Trade ##{trade.id} still live on Polymarket (API: #{raw}), re-enqueued poll")
             next
           else
             :expired
@@ -181,7 +181,7 @@ namespace :simple_trades do
               filled = total_filled if total_filled > filled
             end
           rescue => e
-            Rails.logger.warn("[TradeSync] Failed trades lookup for ##{trade.id}: #{e.message}")
+            puts("[TradeSync] Failed trades lookup for ##{trade.id}: #{e.message}")
           end
 
           # Also check last_response for transaction evidence (POST /order format)
@@ -219,15 +219,15 @@ namespace :simple_trades do
 
       trade.update!(update_attrs)
       settled_count += 1
-      Rails.logger.info("[TradeSync] Settled ##{trade.id} → #{new_status} (#{error_msg})")
+      puts("[TradeSync] Settled ##{trade.id} → #{new_status} (#{error_msg})")
 
       # Small delay between API calls to avoid rate limiting
       sleep(0.2)
     rescue => e
-      Rails.logger.error("[TradeSync] Error settling ##{trade.id}: #{e.message}")
+      puts("[TradeSync] Error settling ##{trade.id}: #{e.message}")
     end
 
     remaining = stale_total - settled_count
-    Rails.logger.info("[TradeSync] Done — settled #{settled_count} stale trade(s), #{remaining > 0 ? "#{remaining} remaining" : 'all caught up'}, enqueued #{stuck.count + needs_update.count} poll job(s)")
+    puts("[TradeSync] Done — settled #{settled_count} stale trade(s), #{remaining > 0 ? "#{remaining} remaining" : 'all caught up'}, enqueued #{stuck.count + needs_update.count} poll job(s)")
   end
 end
