@@ -173,17 +173,17 @@ namespace :cleanup do
     end
   end
   
-  desc "Delete simple_trades and orphaned api_request_logs older than 2 months (dry_run=true by default)"
+  desc "Delete simple_trades and orphaned api_request_logs older than 1 month (dry_run=true by default)"
   task :old_trades, [:dry_run] => :environment do |t, args|
     dry_run = args[:dry_run].nil? ? true : args[:dry_run] == 'true'
-    cutoff = 2.months.ago
+    cutoff = 1.month.ago
 
     trades_count = SimpleTrade.where("created_at < ?", cutoff).count
     logs_count = ApiRequestLog.where("created_at < ?", cutoff)
                               .where("NOT EXISTS (SELECT 1 FROM simple_trades WHERE simple_trades.api_request_log_id = api_request_logs.id)")
                               .count
 
-    puts "Cutoff: #{cutoff.strftime('%Y-%m-%d %H:%M:%S')} (2 months ago)"
+    puts "Cutoff: #{cutoff.strftime('%Y-%m-%d %H:%M:%S')} (1 month ago)"
     puts "SimpleTrades to delete: #{trades_count}"
     puts "Orphaned ApiRequestLogs to delete: #{logs_count}"
 
