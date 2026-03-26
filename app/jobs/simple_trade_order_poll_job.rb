@@ -22,8 +22,9 @@ class SimpleTradeOrderPollJob < ApplicationJob
     account = trade.copybot_watcher.polymarket_account
     client = PolymarketClobClient.new(account: account)
 
-    resp = client.get_order(trade.order_id)
+    raw_order_resp = client.get_order(trade.order_id)
     # API may return an Array wrapping the order — unwrap to Hash
+    resp = raw_order_resp
     resp = resp.first if resp.is_a?(Array)
     resp = nil unless resp.is_a?(Hash)
 
@@ -109,6 +110,7 @@ class SimpleTradeOrderPollJob < ApplicationJob
               filled_size: filled,
               filled_usdc: calculate_filled_value(filled, trade.price),
               last_checked_at: Time.current,
+              last_response: { 'poll_source' => 'expiration', 'get_order' => raw_order_resp, 'matching_trades' => matching_trades.presence || [] },
               error: error_msg
             )
             return
@@ -150,6 +152,7 @@ class SimpleTradeOrderPollJob < ApplicationJob
                 filled_size: total_filled,
                 filled_usdc: calculate_filled_value(total_filled, trade.price),
                 last_checked_at: Time.current,
+                last_response: { 'poll_source' => 'trades_endpoint', 'get_order' => raw_order_resp, 'matching_trades' => matching_trades },
                 error: nil
               )
             elsif trade.placed_at && trade.placed_at < 2.minutes.ago && !expiration_time
@@ -159,7 +162,12 @@ class SimpleTradeOrderPollJob < ApplicationJob
               status = determine_terminal_status(filled, original, expired_by_epoch: false, api_status: :expired)
               error_msg = 'Not found in open orders or trades'
               error_msg += " (filled: #{filled}/#{original})" if filled > 0
-              trade.update!(status: status, last_checked_at: Time.current, error: error_msg)
+              trade.update!(
+                status: status,
+                last_checked_at: Time.current,
+                last_response: { 'poll_source' => 'fallback', 'get_order' => raw_order_resp, 'open_orders_match' => false, 'trades_match' => false },
+                error: error_msg
+              )
             else
               Rails.logger.info("SimpleTrade ##{trade.id} order not found yet, will re-check (placed #{((Time.current - trade.placed_at).round)}s ago)")
               trade.update(last_checked_at: Time.current)

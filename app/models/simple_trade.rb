@@ -353,8 +353,12 @@ class SimpleTrade < ApplicationRecord
         when 'filled', 'matched' then :filled
         when 'live', 'open'
           initial_filled > 0 ? :partially_filled : :open
-        else :open
-      end
+        else
+          # For unrecognized statuses (e.g. "delayed"), set to :open so the
+          # poll job picks it up. The poll job handles resolving the actual
+          # status from the exchange.
+          :open
+        end
 
       # Calculate filled_usdc from fill price if not already derived from response amounts
       if initial_filled > 0 && initial_filled_usdc.nil?
