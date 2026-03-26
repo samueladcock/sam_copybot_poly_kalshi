@@ -57,8 +57,9 @@ class SimpleTradeOrderPollJob < ApplicationJob
         end
 
         # Check open orders list (endpoint returns active orders by default)
-        open_orders = client.get_orders
-        open_orders = open_orders.is_a?(Array) ? open_orders : []
+        # API returns { "data" => [...], "next_cursor" => ..., "limit" => ... }
+        open_orders_resp = client.get_orders
+        open_orders = open_orders_resp.is_a?(Hash) ? (open_orders_resp['data'] || []) : Array(open_orders_resp)
         still_open = open_orders.any? { |o| o.is_a?(Hash) && o['id'] == trade.order_id }
 
         if !still_open && (trade.open? || trade.partially_filled?)
@@ -83,7 +84,8 @@ class SimpleTradeOrderPollJob < ApplicationJob
 
             # Try to get latest fill info from trades endpoint
             begin
-              trades_data = client.get_trades(asset_id: trade.clob_token_id) || []
+              trades_resp = client.get_trades(asset_id: trade.clob_token_id)
+              trades_data = trades_resp.is_a?(Hash) ? (trades_resp['data'] || []) : Array(trades_resp)
               matching_trades = trades_data.select do |t|
                 t['taker_order_id'] == trade.order_id ||
                   (t['maker_orders'] || []).any? { |m| m['order_id'] == trade.order_id }

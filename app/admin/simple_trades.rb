@@ -406,19 +406,18 @@ ActiveAdmin.register SimpleTrade do
   end
 
   member_action :refresh_status, method: :post do
-    if resource.failed?
-      redirect_to admin_simple_trade_path(resource), alert: 'Cannot refresh failed orders'
-    elsif !resource.order_id.present?
+    if !resource.order_id.present?
       redirect_to admin_simple_trade_path(resource), alert: 'Order has no order_id to poll. Try "Sync Order ID" first.'
     elsif !resource.copybot_watcher
       redirect_to admin_simple_trade_path(resource), alert: 'Order has no copybot_watcher (cannot poll without account)'
     else
       begin
-        SimpleTradeOrderPollJob.perform_later(resource.id)
-        redirect_to admin_simple_trade_path(resource), notice: 'Status refresh started'
+        SimpleTradeOrderPollJob.perform_now(resource.id)
+        resource.reload
+        redirect_to admin_simple_trade_path(resource), notice: "Status refreshed: #{resource.status}"
       rescue => e
-        Rails.logger.error("Failed to enqueue SimpleTradeOrderPollJob: #{e.message}")
-        redirect_to admin_simple_trade_path(resource), alert: "Failed to start refresh: #{e.message}"
+        Rails.logger.error("Failed to refresh SimpleTrade ##{resource.id}: #{e.message}")
+        redirect_to admin_simple_trade_path(resource), alert: "Refresh failed: #{e.message}"
       end
     end
   end
@@ -436,10 +435,10 @@ ActiveAdmin.register SimpleTrade do
   end
 
   action_item :refresh_status, only: :show,
-    if: proc { !resource.terminal? && resource.order_id.present? && resource.copybot_watcher.present? } do
+    if: proc { resource.order_id.present? && resource.copybot_watcher.present? } do
     link_to "Refresh Status", refresh_status_admin_simple_trade_path(resource),
       method: :post,
-      data: { confirm: "Refresh order status from Polymarket?" }
+      data: { confirm: "Refresh order status from the exchange?" }
   end
 
   # CSV export
