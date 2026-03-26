@@ -42,7 +42,7 @@ class GenerateSimpleTradeJob < ApplicationJob
 
       # Only run Kalshi mapping for Kalshi-targeted watchers
       if simple_trade&.persisted? && watcher.platform_kalshi?
-        KalshiMappingJob.perform_later(simple_trade.id, market_data.to_json)
+        KalshiMappingJob.perform_now(simple_trade.id, market_data.to_json)
       end
     end
 
