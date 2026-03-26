@@ -426,6 +426,20 @@ module Kalshi
       poly_spread = extract_spread_from_title(poly_title, poly_slug) if series_info[:type] == :spread
       poly_total = extract_total_from_title(poly_title, poly_slug) if series_info[:type] == :total
 
+      # For spreads, determine which team the spread is for from the slug.
+      # Slug format: "...-spread-home-5pt5" or "...-spread-away-2pt5"
+      # "home" = slug_team_codes[1], "away" = slug_team_codes[0]
+      spread_team_code = nil
+      if series_info[:type] == :spread && slug_team_codes.length >= 2
+        slug_lower = poly_slug.to_s.downcase
+        if slug_lower.include?("-spread-home-")
+          spread_team_code = slug_team_codes[1]
+        elsif slug_lower.include?("-spread-away-")
+          spread_team_code = slug_team_codes[0]
+        end
+        log_debug("  Spread team code: #{spread_team_code}") if spread_team_code
+      end
+
       best_match = nil
       best_score = 0
 
@@ -481,18 +495,22 @@ module Kalshi
         end
 
         # --- Type-specific matching (0.30) ---
-        # Kalshi tickers truncate spread/total to integers (BOS8 = 8.5, 229 = 229.5).
+        # Kalshi tickers truncate spread/total by 0.5 (BOS8 = 8.5, 229 = 229.5).
+        # Add 0.5 back before comparing.
         case series_info[:type]
         when :spread
           next unless poly_spread && parsed[:spread]
-          if (poly_spread - parsed[:spread]).abs <= 1.0
-            score += 0.30
-          else
-            next
+          kalshi_spread = parsed[:spread] + 0.5
+          next unless (poly_spread - kalshi_spread).abs < 0.5
+          # Verify the spread is for the correct team (e.g., DET3 not NOP3)
+          if spread_team_code && parsed[:outcome]
+            next unless parsed[:outcome].upcase == spread_team_code
           end
+          score += 0.30
         when :total
           next unless poly_total && parsed[:total]
-          if (poly_total - parsed[:total]).abs <= 1.0
+          kalshi_total = parsed[:total] + 0.5
+          if (poly_total - kalshi_total).abs < 0.5
             score += 0.30
           else
             next
