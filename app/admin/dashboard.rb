@@ -69,14 +69,9 @@ ActiveAdmin.register_page "Dashboard" do
       return
     end
 
-    lookback = params[:lookback_hours] || 1
-    ENV['LOOKBACK_HOURS'] = lookback.to_s
+    lookback = (params[:lookback_hours] || 1).to_i
+    SimpleTradeSyncJob.perform_later(lookback_hours: lookback)
 
-    require 'rake'
-    Rails.application.load_tasks
-    Rake::Task['simple_trades:sync'].reenable
-    Rake::Task['simple_trades:sync'].invoke
-
-    redirect_to admin_dashboard_path, notice: "Trade sync completed (lookback: #{lookback}h)"
+    redirect_to admin_dashboard_path, notice: "Trade sync enqueued (lookback: #{lookback}h). Results will process in the background."
   end
 end
