@@ -10,7 +10,7 @@ ActiveAdmin.register MarketMappingAttempt do
   filter :matched
   filter :match_method, as: :select, collection: %w[title_match title_match_expanded subtitle_match subtitle_match_expanded team_code_fallback strike_match]
   filter :confidence
-  filter :poly_category
+  filter :poly_event_slug, label: 'Slug'
   filter :poly_market_title
   filter :kalshi_ticker
   filter :admin_user,
@@ -41,7 +41,9 @@ ActiveAdmin.register MarketMappingAttempt do
     column 'Polymarket', :poly_market_title do |attempt|
       truncate(attempt.poly_market_title || '-', length: 60)
     end
-    column :poly_category
+    column 'Slug', :poly_event_slug do |attempt|
+      truncate(attempt.poly_event_slug || '-', length: 50)
+    end
     column 'Kalshi Ticker', :kalshi_ticker do |attempt|
       attempt.kalshi_ticker || '-'
     end

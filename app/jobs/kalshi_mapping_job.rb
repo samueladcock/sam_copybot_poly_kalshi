@@ -87,14 +87,13 @@ class KalshiMappingJob < ApplicationJob
     client = kalshi_account.client
 
     # Translate Polymarket trade to Kalshi order:
-    # - BUY on Polymarket = BUY YES on Kalshi (bullish on this outcome)
-    # - SELL on Polymarket = BUY NO on Kalshi (bearish — equivalent to selling YES without holding)
-    #   Kalshi "sell" requires holding contracts, so we buy the opposite side instead.
-    # Translate Polymarket trade to Kalshi order:
-    # - BUY on Polymarket = BUY YES on Kalshi
-    # - SELL on Polymarket = SELL YES on Kalshi (selling previously bought contracts)
+    # - BUY on Polymarket = BUY on Kalshi
+    # - SELL on Polymarket = SELL on Kalshi
+    # Side comes from the mapping result:
+    # - game_winner/spread: always "yes" (we match the correct team's contract)
+    # - total: "yes" for Over, "no" for Under
     action = simple_trade.side.to_s.downcase == "buy" ? "buy" : "sell"
-    side = "yes"
+    side = mapping_result[:kalshi_side] || "yes"
 
     # Price: Polymarket 0-1 → Kalshi cents (integer 1-99)
     yes_price = (simple_trade.price.to_f * 100).round.clamp(1, 99)

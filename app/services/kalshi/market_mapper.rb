@@ -73,7 +73,7 @@ module Kalshi
       match = nil
 
       case series_info[:type]
-      when :game_winner, :spread, :total
+      when :game_winner, :spread, :total, :map_winner
         candidates = fetch_candidates(series_info[:series_tickers])
         result[:candidate_count] = candidates.length
         if candidates.any?
@@ -157,16 +157,19 @@ module Kalshi
       if SPORT_PREFIX.key?(slug_prefix)
         prefix = SPORT_PREFIX[slug_prefix]
         market_type = infer_market_type(poly_title, poly_slug)
+        return nil unless market_type  # Unrecognized slug suffix — skip
+
         suffix = case market_type
-                 when :spread then "SPREAD"
-                 when :total  then "TOTAL"
-                 else              "GAME"
+                 when :spread     then "SPREAD"
+                 when :total      then "TOTAL"
+                 when :map_winner then "MAP"
+                 else                  "GAME"
                  end
 
         return {
           series_tickers: ["#{prefix}#{suffix}"],
           type: market_type,
-          info: { sport: slug_prefix }
+          info: { sport: slug_prefix, game_number: extract_game_number(poly_slug) }
         }
       end
 
@@ -175,16 +178,19 @@ module Kalshi
       if parse_team_codes_from_slug(poly_slug).length >= 2
         prefix = "KX#{slug_prefix.upcase}"
         market_type = infer_market_type(poly_title, poly_slug)
+        return nil unless market_type  # Unrecognized slug suffix — skip
+
         suffix = case market_type
-                 when :spread then "SPREAD"
-                 when :total  then "TOTAL"
-                 else              "GAME"
+                 when :spread     then "SPREAD"
+                 when :total      then "TOTAL"
+                 when :map_winner then "MAP"
+                 else                  "GAME"
                  end
 
         return {
           series_tickers: ["#{prefix}#{suffix}"],
           type: market_type,
-          info: { sport: slug_prefix }
+          info: { sport: slug_prefix, game_number: extract_game_number(poly_slug) }
         }
       end
 
@@ -206,19 +212,40 @@ module Kalshi
     # Infer the market type from Polymarket slug and title.
     # Slug is the most reliable signal (e.g., "nba-bkn-por-2026-03-23-total-220pt5").
     # Title is a fallback (e.g., "Spread: Warriors (-2.5)", "O/U 220.5").
-    # Returns :spread, :total, or :game_winner.
+    #
+    # Returns :spread, :total, :map_winner, :game_winner, or nil if the slug
+    # has an unrecognized suffix we don't know how to map.
     def infer_market_type(title, slug = "")
       slug_lower = slug.to_s.downcase
+
+      # Extract content after the date (YYYY-MM-DD) in the slug
+      slug_suffix = slug_lower.match(/-\d{4}-\d{2}-\d{2}(?:-(.+))?\z/)&.then { |m| m[1] }
+
+      # If there's a suffix after the date, it must be a recognized pattern.
+      # Known: "spread-...", "total-...", "game1/map2", or a short outcome code (2-5 chars).
+      if slug_suffix.present?
+        return :spread     if slug_suffix.start_with?("spread")
+        return :total      if slug_suffix.start_with?("total")
+        return :map_winner if slug_suffix.match?(/\A(game|map)\d+\z/)
+        # Short trailing code (e.g., "mac") is an outcome code — treat as game_winner
+        return :game_winner if slug_suffix.match?(/\A[a-z]{2,5}\z/)
+        # Unrecognized suffix — skip to avoid incorrect mapping
+        return nil
+      end
+
+      # No suffix after date — check title for type clues
       lower = title.downcase
-
-      # Slug contains type keywords after the date (most reliable)
-      return :spread if slug_lower.include?("-spread")
-      return :total  if slug_lower.include?("-total")
-
-      # Title-based detection
       return :spread if lower.match?(/\b(spread|by\s+more\s+than|margin)\b/)
       return :total  if lower.match?(/\b(o\/u|over\/under|total\s+points|over\s+\d|under\s+\d)\b/)
+      return :map_winner if lower.match?(/\b(game\s+\d+|map\s+\d+)\s+winner\b/i)
       :game_winner
+    end
+
+    # Extract the game/map number from a Polymarket slug.
+    # e.g., "dota2-ty-ts8-2026-03-26-game1" → 1
+    def extract_game_number(slug)
+      match = slug.to_s.match(/(?:game|map)(\d+)\z/i)
+      match ? match[1].to_i : nil
     end
 
     # Dynamic series discovery fallback for Layer 1.
@@ -404,15 +431,18 @@ module Kalshi
         end
       end
 
-      # Outcome filter: for game_winner markets, narrow to the contract for the traded team.
-      if series_info[:type] == :game_winner
+      # Outcome filter: for game_winner and map_winner, narrow to the contract for the traded team.
+      if %i[game_winner map_winner].include?(series_info[:type])
         outcome_code = resolve_traded_team_code(market_data, trade_data, slug_team_codes)
         if outcome_code
           log_debug("  Outcome team code: #{outcome_code} (positional match from clob_token_id)")
           outcome_filtered = candidates.select do |market|
             parsed = @parser.parse(market["ticker"])
-            next false unless parsed&.dig(:outcome)
-            team_code_matches?(outcome_code, parsed[:outcome].upcase)
+            # game_winner: outcome is "TS". map_winner: outcome_raw is "1-TS".
+            kalshi_team = parsed[:outcome]&.upcase ||
+              parsed[:outcome_raw]&.match(/-([A-Z0-9]+)\z/)&.then { |m| m[1] }
+            next false unless kalshi_team
+            team_code_matches?(outcome_code, kalshi_team)
           end
 
           if outcome_filtered.any?
@@ -518,6 +548,13 @@ module Kalshi
             next
           end
         when :game_winner
+          score += 0.30
+        when :map_winner
+          # Match the game/map number from the slug against the Kalshi ticker.
+          # Kalshi MAP tickers have outcome_raw like "1-TS" (map 1, Team Spirit).
+          poly_game_num = series_info.dig(:info, :game_number)
+          kalshi_game_num = parsed[:outcome_raw]&.match(/\A(\d+)-/)&.then { |m| m[1].to_i }
+          next unless poly_game_num && kalshi_game_num && poly_game_num == kalshi_game_num
           score += 0.30
         end
 
@@ -641,7 +678,7 @@ module Kalshi
         delta = 0.0
 
         case series_info[:type]
-        when :game_winner
+        when :game_winner, :map_winner
           next if sub_title.blank?
           lower_sub = sub_title.downcase
 
