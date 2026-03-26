@@ -184,6 +184,11 @@ ActiveAdmin.register SimpleTrade do
         text_node time_ago_in_words(trade.created_at) + " ago"
       end
     end
+    column :updated_at do |trade|
+      span title: trade.updated_at.strftime("%b %d, %Y %H:%M:%S %Z") do
+        text_node time_ago_in_words(trade.updated_at) + " ago"
+      end
+    end
     actions
   end
 

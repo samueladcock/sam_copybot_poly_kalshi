@@ -132,7 +132,8 @@ class SimpleTradeOrderPollJob < ApplicationJob
             )
           else
             # Before marking as expired, check if the order was actually filled via trades endpoint
-            trades_data = client.get_trades(asset_id: trade.clob_token_id) || []
+            trades_resp = client.get_trades(asset_id: trade.clob_token_id)
+            trades_data = trades_resp.is_a?(Hash) ? (trades_resp['data'] || []) : Array(trades_resp)
             matching_trades = trades_data.select do |t|
               t['taker_order_id'] == trade.order_id ||
                 (t['maker_orders'] || []).any? { |m| m['order_id'] == trade.order_id }
