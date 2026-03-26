@@ -50,13 +50,18 @@ ActiveAdmin.register SimpleTrade do
   filter :copybot_watcher,
          as: :select,
          collection: -> {
-           scope = CopybotWatcher.joins(:polymarket_account)
+           scope = CopybotWatcher.left_joins(:polymarket_account, :kalshi_account)
            scope = if current_admin_user.superadmin?
                      scope.all
                    else
                      scope.where(polymarket_accounts: { admin_user_id: current_admin_user.id })
+                       .or(CopybotWatcher.left_joins(:polymarket_account, :kalshi_account)
+                         .where(kalshi_accounts: { admin_user_id: current_admin_user.id }))
                    end
-           scope.order(:id).map { |w| ["Watcher ##{w.id} (#{w.source_wallet_address.first(6)}...#{w.source_wallet_address.last(4)})", w.id] }
+           scope.distinct.order(:id).map { |w|
+             platform = w.execution_platform&.capitalize || "Poly"
+             ["Watcher ##{w.id} #{platform} (#{w.source_wallet_address.first(6)}...#{w.source_wallet_address.last(4)})", w.id]
+           }
          }
   filter :admin_user,
          label: 'Admin User',

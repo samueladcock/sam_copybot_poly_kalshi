@@ -113,7 +113,7 @@ module Kalshi
         end
       end
 
-      if match
+      if match && match[:confidence] >= 0.99
         result[:candidate_count] = match.delete(:candidate_count) if match[:candidate_count]
         result[:matched] = true
         result[:kalshi_ticker] = match[:ticker]
@@ -123,7 +123,9 @@ module Kalshi
         result[:confidence] = match[:confidence]
         log_debug("  MATCH FOUND: #{match[:ticker]} (#{match[:method]}, confidence: #{match[:confidence]})")
       else
-        result[:error] = "No matching Kalshi market found for series #{series_info[:series_tickers].join(', ')}"
+        reason = match ? "confidence #{match[:confidence]} below 0.99 threshold" : "no candidate matched"
+        result[:error] = "No matching Kalshi market: #{reason}"
+        result[:confidence] = match[:confidence] if match
         log_debug("  #{result[:error]}")
       end
 
@@ -152,7 +154,7 @@ module Kalshi
       # Known sports: slug prefix → Kalshi series prefix + inferred market type
       if SPORT_PREFIX.key?(slug_prefix)
         prefix = SPORT_PREFIX[slug_prefix]
-        market_type = infer_market_type(poly_title)
+        market_type = infer_market_type(poly_title, poly_slug)
         suffix = case market_type
                  when :spread then "SPREAD"
                  when :total  then "TOTAL"
@@ -170,7 +172,7 @@ module Kalshi
       # e.g., slug "lol-jdg-blg-2026-03-04" → series "KXLOLGAME"
       if parse_team_codes_from_slug(poly_slug).length >= 2
         prefix = "KX#{slug_prefix.upcase}"
-        market_type = infer_market_type(poly_title)
+        market_type = infer_market_type(poly_title, poly_slug)
         suffix = case market_type
                  when :spread then "SPREAD"
                  when :total  then "TOTAL"
@@ -199,12 +201,21 @@ module Kalshi
       nil
     end
 
-    # Infer the market type from a Polymarket title using structural signals.
+    # Infer the market type from Polymarket slug and title.
+    # Slug is the most reliable signal (e.g., "nba-bkn-por-2026-03-23-total-220pt5").
+    # Title is a fallback (e.g., "Spread: Warriors (-2.5)", "O/U 220.5").
     # Returns :spread, :total, or :game_winner.
-    def infer_market_type(title)
+    def infer_market_type(title, slug = "")
+      slug_lower = slug.to_s.downcase
       lower = title.downcase
+
+      # Slug contains type keywords after the date (most reliable)
+      return :spread if slug_lower.include?("-spread")
+      return :total  if slug_lower.include?("-total")
+
+      # Title-based detection
       return :spread if lower.match?(/\b(spread|by\s+more\s+than|margin)\b/)
-      return :total  if lower.match?(/\b(over\/under|total\s+points|over\s+\d|under\s+\d)\b/)
+      return :total  if lower.match?(/\b(o\/u|over\/under|total\s+points|over\s+\d|under\s+\d)\b/)
       :game_winner
     end
 
@@ -411,9 +422,9 @@ module Kalshi
         end
       end
 
-      # Extract spread/total value from Polymarket title if applicable
-      poly_spread = extract_spread_from_title(poly_title) if series_info[:type] == :spread
-      poly_total = extract_total_from_title(poly_title) if series_info[:type] == :total
+      # Extract spread/total value from Polymarket slug + title
+      poly_spread = extract_spread_from_title(poly_title, poly_slug) if series_info[:type] == :spread
+      poly_total = extract_total_from_title(poly_title, poly_slug) if series_info[:type] == :total
 
       best_match = nil
       best_score = 0
@@ -424,73 +435,70 @@ module Kalshi
 
         score = 0.0
 
-        # --- Team matching: slug codes when available ---
+        # --- Team matching: slug codes when available (0.40) ---
         slug_codes_matched = false
         if slug_team_codes.length >= 2 && parsed[:teams]&.length&.>=(2)
           kalshi_teams = parsed[:teams].map(&:upcase)
           matched = slug_team_codes.count { |code| kalshi_teams.any? { |kt| team_code_matches?(code, kt) } }
           if matched >= 2
-            score += 0.6
+            score += 0.40
             slug_codes_matched = true
           end
         end
 
-        # --- Title overlap: disambiguates when slug codes use different abbreviations ---
+        # --- Title overlap: fallback when slug codes don't match (up to ~0.30) ---
         unless slug_codes_matched
           kalshi_title_lower = (market["title"] || "").downcase
           poly_words = poly_lower.gsub(/[^a-z0-9\s]/, " ").split.reject { |w| w.length < 3 }.uniq
           kalshi_words = kalshi_title_lower.gsub(/[^a-z0-9\s]/, " ").split.reject { |w| w.length < 3 }.uniq
           common = poly_words & kalshi_words
           if poly_words.any?
-            score += (common.length.to_f / poly_words.length) * 0.4
+            score += (common.length.to_f / poly_words.length) * 0.25
           end
 
           kalshi_sub = (market["yes_sub_title"] || "").downcase.strip
           if kalshi_sub.present? && kalshi_sub.length >= 3 && poly_lower.include?(kalshi_sub)
-            score += 0.2
+            score += 0.10
           end
         end
 
-        # --- Date matching ---
+        # --- Date matching (0.30) ---
+        # Adjacent day (diff=1) is common due to UTC timezone drift and gets near-full credit
+        # when slug codes already confirm the right game.
         if poly_end_date && parsed[:date]
           date_diff = (parsed[:date] - poly_end_date).abs
           if date_diff == 0
-            score += 0.3
+            score += 0.30
           elsif date_diff <= 1 && slug_codes_matched
-            score += 0.15
+            score += 0.29
           else
             next
           end
         elsif slug_codes_matched
-          score += 0.1
+          score += 0.05
         else
           next
         end
 
-        # --- Type-specific matching ---
+        # --- Type-specific matching (0.30) ---
+        # Kalshi tickers truncate spread/total to integers (BOS8 = 8.5, 229 = 229.5).
         case series_info[:type]
         when :spread
-          if poly_spread && parsed[:spread]
-            if (poly_spread - parsed[:spread]).abs < 0.5
-              score += 0.3
-            else
-              next
-            end
+          next unless poly_spread && parsed[:spread]
+          if (poly_spread - parsed[:spread]).abs <= 1.0
+            score += 0.30
           else
-            score += 0.1
+            next
           end
         when :total
-          if poly_total && parsed[:total]
-            if (poly_total - parsed[:total]).abs < 0.5
-              score += 0.3
-            else
-              next
-            end
+          next unless poly_total && parsed[:total]
+          if (poly_total - parsed[:total]).abs <= 1.0
+            score += 0.30
           else
-            score += 0.1
+            next
           end
         when :game_winner
-          score += 0.2
+          score += 0.30
         end
 
         method = slug_codes_matched ? "slug_team_codes" : "date_match"
@@ -502,7 +510,7 @@ module Kalshi
             event_ticker: market["event_ticker"],
             title: [market["title"], market["yes_sub_title"], market["no_sub_title"]].compact.uniq.join(" — "),
             method: method,
-            confidence: [score, 1.0].min
+            confidence: score.round(2)
           }
         end
       end
@@ -529,11 +537,12 @@ module Kalshi
     # Phase 1: Match a Kalshi event against Polymarket data using text similarity + date proximity.
     #
     # Scores each event on:
-    #   - Title word overlap (up to 0.45): normalized overlap between Kalshi title+sub_title
+    #   - Title word overlap (up to 0.40): normalized overlap between Kalshi title+sub_title
     #     and Poly question+groupItemTitle
-    #   - Date match — same day (0.35), adjacent day (0.15), >1 day (skip)
+    #   - Date match — same day (0.30), adjacent day (0.15), >1 day (skip)
     #
-    # Returns { event:, confidence: } for the best match above 0.45 threshold, or nil.
+    # Max event score: 0.70 (Phase 2 contract selection adds up to 0.30 → total 1.0)
+    # Returns { event:, confidence: } for the best match above 0.40 threshold, or nil.
     def match_event(events, poly_title, poly_end_date, market_data)
       poly_text = [
         poly_title,
@@ -547,7 +556,7 @@ module Kalshi
       events.each do |event|
         score = 0.0
 
-        # Title word overlap
+        # Title word overlap (up to 0.40)
         event_text = [event["title"], event["sub_title"]].compact.join(" ").downcase
         event_words = event_text.gsub(/[^a-z0-9\s]/, " ").split.reject { |w| w.length < 2 }.uniq
 
@@ -555,10 +564,10 @@ module Kalshi
           shorter, longer = [poly_words, event_words].sort_by(&:length)
           common = shorter & longer
           overlap = common.length.to_f / shorter.length
-          score += overlap * 0.45
+          score += overlap * 0.40
         end
 
-        # Date matching from first nested market's expected_expiration_time
+        # Date matching (up to 0.30)
         event_markets = event["markets"] || []
         event_date = nil
         if event_markets.any?
@@ -572,7 +581,7 @@ module Kalshi
         if poly_date && event_date
           date_diff = (event_date - poly_date).abs
           if date_diff == 0
-            score += 0.35
+            score += 0.30
           elsif date_diff <= 1
             score += 0.15
           else
@@ -588,7 +597,7 @@ module Kalshi
         end
       end
 
-      return nil unless best_event && best_score >= 0.45
+      return nil unless best_event && best_score >= 0.40
 
       log_debug("  Best event match: '#{best_event[:event]['title']}' (confidence: #{best_score.round(3)})")
       best_event
@@ -600,7 +609,7 @@ module Kalshi
     # For spread/total: matches numeric values from title.
     #
     # Returns { ticker:, event_ticker:, title:, confidence_delta: } or nil.
-    def select_contract(markets, poly_title, market_data, trade_data, series_info)
+    def select_contract(markets, poly_title, market_data, trade_data, series_info, poly_slug = "")
       outcome_name = resolve_traded_outcome_name(market_data, trade_data)
       log_debug("  Resolved traded outcome name: #{outcome_name.inspect}")
 
@@ -619,11 +628,11 @@ module Kalshi
           if outcome_name
             lower_outcome = outcome_name.downcase
             if lower_sub == lower_outcome
-              delta = 0.25
+              delta = 0.30
             elsif lower_sub.include?(lower_outcome) || lower_outcome.include?(lower_sub)
-              delta = 0.15
+              delta = 0.25
             elsif synonyms_match?(lower_outcome, lower_sub)
-              delta = 0.15
+              delta = 0.25
             else
               next
             end
@@ -633,7 +642,7 @@ module Kalshi
             if subject
               lower_subject = subject.downcase
               if lower_sub.include?(lower_subject) || lower_subject.include?(lower_sub)
-                delta = 0.10
+                delta = 0.20
               else
                 next
               end
@@ -642,18 +651,19 @@ module Kalshi
             end
           end
         when :spread
-          poly_spread = extract_spread_from_title(poly_title)
+          poly_spread = extract_spread_from_title(poly_title, poly_slug)
           kalshi_spread = extract_spread_from_title(market["title"] || "")
-          if poly_spread && kalshi_spread && (poly_spread - kalshi_spread).abs < 0.5
-            delta = 0.25
+          next unless poly_spread && kalshi_spread
+          if (poly_spread - kalshi_spread).abs < 0.5
+            delta = 0.30
           else
             next
           end
         when :total
-          poly_total = extract_total_from_title(poly_title)
+          poly_total = extract_total_from_title(poly_title, poly_slug)
           kalshi_total = extract_total_from_title(market["title"] || "")
           if poly_total && kalshi_total && (poly_total - kalshi_total).abs < 0.5
-            delta = 0.25
+            delta = 0.30
           else
             next
           end
@@ -692,16 +702,16 @@ module Kalshi
       return nil if event_markets.empty?
 
       # Phase 2: Select specific contract
-      contract = select_contract(event_markets, poly_title, market_data, trade_data, series_info)
+      contract = select_contract(event_markets, poly_title, market_data, trade_data, series_info, poly_slug)
 
       if contract
-        total_confidence = [event_confidence + contract[:confidence_delta], 1.0].min
+        total_confidence = (event_confidence + contract[:confidence_delta]).round(2)
         {
           ticker: contract[:ticker],
           event_ticker: contract[:event_ticker] || event["event_ticker"],
           title: contract[:title],
           method: "event_text_match",
-          confidence: total_confidence,
+          confidence: [total_confidence, 1.0].min,
           candidate_count: event_markets.length
         }
       else
@@ -778,14 +788,40 @@ module Kalshi
       best_match
     end
 
-    # Extract spread value from title like "by more than 5.5 points"
-    def extract_spread_from_title(title)
-      match = title.match(/(?:by|spread|margin)\s+(?:more\s+than\s+|over\s+|of\s+)?(\d+\.?\d*)\s*(?:points?|pts)?/i)
+    # Extract spread value from title or slug.
+    # Title formats: "by more than 5.5 points", "Spread: Warriors (-2.5)", "wins by over 2.5"
+    # Slug format: "nba-gsw-dal-2026-03-23-spread-away-2pt5" (2pt5 = 2.5)
+    def extract_spread_from_title(title, slug = "")
+      # Try slug first (most reliable): "...-spread-away-2pt5" or "...-spread-home-13pt5"
+      slug_match = slug.to_s.match(/spread-(?:home|away)-(\d+)pt(\d+)/i)
+      return "#{slug_match[1]}.#{slug_match[2]}".to_f if slug_match
+
+      # Title: "Spread: Warriors (-2.5)" or "Spread -2.5"
+      match = title.match(/spread[:\s]+.*?[-\(](\d+\.?\d*)/i)
+      return match[1].to_f if match
+
+      # Title: "by more than 5.5 points", "wins by over 2.5"
+      match = title.match(/(?:by|margin)\s+(?:more\s+than\s+|over\s+|of\s+)?(\d+\.?\d*)\s*(?:points?|pts)?/i)
+      return match[1].to_f if match
+
+      # Title: "wins by over 2.5 goals"
+      match = title.match(/(?:over|by)\s+(\d+\.?\d*)\s*(?:goals?|points?|pts)?/i)
       match ? match[1].to_f : nil
     end
 
-    # Extract total points value from title like "over 229.5 total points"
-    def extract_total_from_title(title)
+    # Extract total points value from title or slug.
+    # Title formats: "over 229.5 total points", "O/U 220.5"
+    # Slug format: "nba-bkn-por-2026-03-23-total-220pt5" (220pt5 = 220.5)
+    def extract_total_from_title(title, slug = "")
+      # Try slug first (most reliable): "...-total-220pt5"
+      slug_match = slug.to_s.match(/total-(\d+)pt(\d+)/i)
+      return "#{slug_match[1]}.#{slug_match[2]}".to_f if slug_match
+
+      # Title: "O/U 220.5"
+      match = title.match(/o\/u\s+(\d+\.?\d*)/i)
+      return match[1].to_f if match
+
+      # Title: "over 229.5 total points", "under 220.5"
       match = title.match(/(?:over|under|total)\s+(\d+\.?\d*)\s*(?:total\s+)?(?:points?|pts)?/i)
       match ? match[1].to_f : nil
     end
