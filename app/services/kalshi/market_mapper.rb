@@ -36,6 +36,7 @@ module Kalshi
         kalshi_ticker: nil,
         kalshi_event_ticker: nil,
         kalshi_title: nil,
+        kalshi_side: "yes",
         match_method: nil,
         confidence: 0.0,
         candidate_count: 0,
@@ -119,9 +120,10 @@ module Kalshi
         result[:kalshi_ticker] = match[:ticker]
         result[:kalshi_event_ticker] = match[:event_ticker]
         result[:kalshi_title] = match[:title]
+        result[:kalshi_side] = resolve_kalshi_side(series_info, market_data, trade_data)
         result[:match_method] = match[:method]
         result[:confidence] = match[:confidence]
-        log_debug("  MATCH FOUND: #{match[:ticker]} (#{match[:method]}, confidence: #{match[:confidence]})")
+        log_debug("  MATCH FOUND: #{match[:ticker]} (#{match[:method]}, confidence: #{match[:confidence]}, side: #{result[:kalshi_side]})")
       else
         reason = match ? "confidence #{match[:confidence]} below 0.99 threshold" : "no candidate matched"
         result[:error] = "No matching Kalshi market: #{reason}"
@@ -903,6 +905,22 @@ module Kalshi
       outcomes[idx]
     rescue JSON::ParserError
       nil
+    end
+
+    # Determine the Kalshi side (yes/no) based on the traded Polymarket outcome.
+    #
+    # Kalshi total contracts are binary: YES = Over, NO = Under.
+    # For game_winner and spread, we match the correct team's contract so side is always "yes".
+    def resolve_kalshi_side(series_info, market_data, trade_data)
+      outcome_name = resolve_traded_outcome_name(market_data, trade_data)
+      return "yes" unless outcome_name
+
+      case series_info&.dig(:type)
+      when :total
+        outcome_name.downcase == "under" ? "no" : "yes"
+      else
+        "yes"
+      end
     end
 
     # Extract the subject (team/player name) from a Polymarket title.
