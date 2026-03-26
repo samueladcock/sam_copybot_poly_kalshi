@@ -23,6 +23,9 @@ class SimpleTradeOrderPollJob < ApplicationJob
     client = PolymarketClobClient.new(account: account)
 
     resp = client.get_order(trade.order_id)
+    # API may return an Array wrapping the order — unwrap to Hash
+    resp = resp.first if resp.is_a?(Array)
+    resp = nil unless resp.is_a?(Hash)
 
     # If direct fetch failed, check if order was filled or expired
     if resp.nil?
@@ -54,8 +57,9 @@ class SimpleTradeOrderPollJob < ApplicationJob
         end
 
         # Check open orders list (endpoint returns active orders by default)
-        open_orders = client.get_orders || []
-        still_open = open_orders.any? { |o| o['id'] == trade.order_id }
+        open_orders = client.get_orders
+        open_orders = open_orders.is_a?(Array) ? open_orders : []
+        still_open = open_orders.any? { |o| o.is_a?(Hash) && o['id'] == trade.order_id }
 
         if !still_open && (trade.open? || trade.partially_filled?)
           # Check expiration
@@ -178,6 +182,7 @@ class SimpleTradeOrderPollJob < ApplicationJob
     status_map = {
       'live' => :open,
       'open' => :open,
+      'delayed' => :open,  # Order accepted but not yet on the book
       'partially_filled' => :partially_filled,
       'partial' => :partially_filled,
       'filled' => :filled,
@@ -238,7 +243,11 @@ class SimpleTradeOrderPollJob < ApplicationJob
       safe_enqueue(15.seconds, trade.id)
     end
   rescue => e
-    trade.update(error: e.message, last_checked_at: Time.current) if trade
+    if trade
+      trade.update(error: "poll error: #{e.message}", last_checked_at: Time.current)
+      # Re-enqueue so polling doesn't die on transient errors
+      safe_enqueue(30.seconds, trade.id) unless trade.terminal?
+    end
   end
 
   private
