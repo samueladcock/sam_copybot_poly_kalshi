@@ -229,6 +229,24 @@ namespace :simple_trades do
     end
 
     remaining = stale_total - settled_count
-    puts("[TradeSync] Done — settled #{settled_count} stale trade(s), #{remaining > 0 ? "#{remaining} remaining" : 'all caught up'}, enqueued #{stuck.count + needs_update.count} poll job(s)")
+
+    # 4. Orphaned pending trades — pending with no order_id means the order was never placed
+    #    (e.g., mapping failed, API error before submission, or job crashed mid-execution).
+    #    These will never progress, so delete them to keep the queue clean.
+    orphaned_pending = SimpleTrade
+      .where(status: :pending)
+      .where(order_id: nil)
+      .where("simple_trades.created_at < ?", 5.minutes.ago)
+
+    orphaned_count = orphaned_pending.count
+    if orphaned_count > 0
+      puts("[TradeSync] Cleaning up #{orphaned_count} orphaned pending trade(s) (no order_id)")
+      orphaned_pending.find_each do |trade|
+        puts("[TradeSync] Deleting pending trade ##{trade.id} (created #{trade.created_at}, no order placed)")
+        trade.destroy
+      end
+    end
+
+    puts("[TradeSync] Done — settled #{settled_count} stale trade(s), #{remaining > 0 ? "#{remaining} remaining" : 'all caught up'}, deleted #{orphaned_count} orphaned pending, enqueued #{stuck.count + needs_update.count} poll job(s)")
   end
 end
